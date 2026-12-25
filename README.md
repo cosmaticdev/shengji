@@ -16,6 +16,32 @@ listens on 127.0.0.1:3030, and should only be exposed to an external network
 behind a proxy that supports both HTTP and WebSocket protocols (only tested
 with `nginx`).
 
+# AI players
+
+The lobby has an "AI players" section that can fill empty seats with
+computer-controlled players:
+
+- **Preset models**: five built-in models whose behavior is defined by weight
+  files in `backend/ai_weights/` (random, cautious, aggressive, trump_hoarder,
+  point_hunter). Weights are loaded from `AI_WEIGHTS_DIR` (or `./ai_weights`)
+  when present, so they can be tweaked without recompiling; embedded copies
+  are used as a fallback.
+- **Uploaded models**: `POST /api/ai_weights` with `{"name": ..., "weights":
+  {...}}` stores a custom weights file (persisted under `AI_UPLOAD_DIR`,
+  default `./ai_uploads`). `GET /api/ai_models` lists all available models.
+  All weights must be finite numbers in `0.0..=1.0`.
+- **External agents**: choosing the "External agent (websocket)" model
+  reserves a slot that a remote program can take over by joining the room over
+  the normal game websocket (`/api`) with the slot's exact player name. The
+  "Copy agent invite" button copies a text blob containing the lobby ID (room
+  name), server URL, slot name, the wire protocol, and a zero-dependency
+  Node.js example, so an agent can patch in and play live with no additional
+  setup.
+
+AI players act through the same action pipeline as humans; the server-side
+driver applies their moves whenever it is their turn. All-AI lobbies start and
+restart games automatically.
+
 ## Environment Variables
 
 - `CORS_ALLOWED_ORIGINS`: Comma-separated list of allowed origins for CORS requests to the `/api/rpc` endpoint (e.g., `"https://example.com,https://app.example.com"`). Set to `"*"` to allow any origin (not recommended for production). If not set, defaults to allowing common localhost origins for development (`http://localhost:3000,http://localhost:3030,http://127.0.0.1:3000,http://127.0.0.1:3030`).

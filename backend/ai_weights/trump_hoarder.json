@@ -1,0 +1,14 @@
+{
+  "name": "Trump Hoarder",
+  "description": "Saves trump cards for late tricks and prefers structured plays.",
+  "weights": {
+    "randomness": 0.03,
+    "bid_threshold": 0.4,
+    "bid_aggression": 0.5,
+    "point_avoidance": 0.6,
+    "point_greed": 0.5,
+    "trump_eagerness": 0.1,
+    "pair_preference": 0.9,
+    "throw_eagerness": 0.3
+  }
+}

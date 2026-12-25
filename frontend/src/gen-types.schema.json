@@ -4,6 +4,8 @@
   "type": "object",
   "required": [
     "action",
+    "ai_player_spec",
+    "ai_weights",
     "batch_card_info_request",
     "batch_card_info_response",
     "can_play_cards_request",
@@ -23,6 +25,7 @@
     "find_viable_plays_response",
     "found_viable_play",
     "game_message",
+    "model_source",
     "next_threshold_reachable_request",
     "score_segment",
     "sort_and_group_cards_request",
@@ -32,6 +35,12 @@
   "properties": {
     "action": {
       "$ref": "#/definitions/Action"
+    },
+    "ai_player_spec": {
+      "$ref": "#/definitions/AiPlayerSpec"
+    },
+    "ai_weights": {
+      "$ref": "#/definitions/AiWeights"
     },
     "batch_card_info_request": {
       "$ref": "#/definitions/BatchCardInfoRequest"
@@ -90,6 +99,9 @@
     "game_message": {
       "$ref": "#/definitions/GameMessage"
     },
+    "model_source": {
+      "$ref": "#/definitions/ModelSource"
+    },
     "next_threshold_reachable_request": {
       "$ref": "#/definitions/NextThresholdReachableRequest"
     },
@@ -119,6 +131,7 @@
             "RevealCard",
             "PickUpKitty",
             "PutDownKitty",
+            "TakeKitty",
             "BeginPlay",
             "EndTrick",
             "TakeBackCards",
@@ -148,6 +161,16 @@
               "type": "integer",
               "format": "uint",
               "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["AddAIPlayer"],
+          "properties": {
+            "AddAIPlayer": {
+              "$ref": "#/definitions/AiPlayerSpec"
             }
           },
           "additionalProperties": false
@@ -647,6 +670,80 @@
     "AdvancementPolicy": {
       "type": "string",
       "enum": ["Unrestricted", "FullyUnrestricted", "DefendPoints"]
+    },
+    "AiPlayerSpec": {
+      "description": "Specification for adding an AI player to a lobby.",
+      "type": "object",
+      "required": ["model"],
+      "properties": {
+        "model": {
+          "description": "The model that should control the player.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ModelSource"
+            }
+          ]
+        },
+        "name": {
+          "description": "Requested player name; a unique default is generated when omitted.",
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "AiWeights": {
+      "description": "Weights parameterizing the heuristic policy. All values are in `0.0..=1.0`.",
+      "type": "object",
+      "properties": {
+        "bid_aggression": {
+          "description": "Scales how many cards the bot bids and how often it bids on a whim.",
+          "default": 0.5,
+          "type": "number",
+          "format": "float"
+        },
+        "bid_threshold": {
+          "description": "Minimum hand strength (0..1) required before the bot will bid.",
+          "default": 0.3499999940395355,
+          "type": "number",
+          "format": "float"
+        },
+        "pair_preference": {
+          "description": "Bonus for leading grouped cards (pairs, tractors) instead of singles.",
+          "default": 0.5,
+          "type": "number",
+          "format": "float"
+        },
+        "point_avoidance": {
+          "description": "Penalty for playing point cards (5/10/K) when not contesting a trick.",
+          "default": 0.5,
+          "type": "number",
+          "format": "float"
+        },
+        "point_greed": {
+          "description": "Bonus for winning tricks that contain points.",
+          "default": 0.5,
+          "type": "number",
+          "format": "float"
+        },
+        "randomness": {
+          "description": "Probability of picking a random legal play instead of the best one.",
+          "default": 0.05000000074505806,
+          "type": "number",
+          "format": "float"
+        },
+        "throw_eagerness": {
+          "description": "Bonus for attempting multi-unit throws when leading.",
+          "default": 0.20000000298023224,
+          "type": "number",
+          "format": "float"
+        },
+        "trump_eagerness": {
+          "description": "Willingness to spend trump cards (high values use trump liberally).",
+          "default": 0.5,
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "additionalProperties": false
     },
     "BackToTwoSetting": {
       "type": "string",
@@ -1165,6 +1262,10 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0.0
+        },
+        "kitty_taken": {
+          "default": false,
+          "type": "boolean"
         },
         "landlord": {
           "type": "integer",
@@ -1949,6 +2050,24 @@
         },
         {
           "type": "object",
+          "required": ["model", "player", "type"],
+          "properties": {
+            "model": {
+              "$ref": "#/definitions/ModelSource"
+            },
+            "player": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": ["AIPlayerAdded"]
+            }
+          }
+        },
+        {
+          "type": "object",
           "required": ["game_shadowing_policy", "player", "type"],
           "properties": {
             "game_shadowing_policy": {
@@ -2653,6 +2772,38 @@
         }
       ]
     },
+    "ModelSource": {
+      "description": "Identifies the model that controls an AI player.",
+      "oneOf": [
+        {
+          "description": "One of the built-in preset weight files, identified by name.",
+          "type": "object",
+          "required": ["Preset"],
+          "properties": {
+            "Preset": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "A user-uploaded weights file, identified by its upload id.",
+          "type": "object",
+          "required": ["Uploaded"],
+          "properties": {
+            "Uploaded": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Controlled live by an external agent over the game websocket.",
+          "type": "string",
+          "enum": ["External"]
+        }
+      ]
+    },
     "MultipleJoinPolicy": {
       "type": "string",
       "enum": ["Unrestricted", "NoDoubleJoin"]
@@ -2845,6 +2996,18 @@
       "type": "object",
       "required": ["id", "level", "metalevel", "name"],
       "properties": {
+        "ai": {
+          "description": "Set when this player is controlled by an AI model rather than a human.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ModelSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "type": "integer",
           "format": "uint",

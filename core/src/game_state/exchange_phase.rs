@@ -39,6 +39,8 @@ pub struct ExchangePhase {
     #[serde(default)]
     finalized: bool,
     #[serde(default)]
+    kitty_taken: bool,
+    #[serde(default)]
     epoch: usize,
     #[serde(default)]
     bids: Vec<Bid>,
@@ -81,6 +83,7 @@ impl ExchangePhase {
             removed_cards,
             decks,
             finalized: false,
+            kitty_taken: false,
             epoch: 1,
             player_requested_reset: None,
         }
@@ -92,6 +95,45 @@ impl ExchangePhase {
 
     pub fn remove_observer(&mut self, id: PlayerID) -> Result<(), Error> {
         self.propagated.remove_observer(id)
+    }
+
+    /// Moves all remaining kitty cards into the exchanger's hand at once.
+    /// Used by AI players to pick up the bottom without one action per card.
+    pub fn take_kitty(&mut self, id: PlayerID) -> Result<(), Error> {
+        if self.exchanger != id {
+            bail!("not the exchanger");
+        }
+        if self.finalized {
+            bail!("cards already finalized");
+        }
+        let kitty = std::mem::take(&mut self.kitty);
+        self.hands.add(id, kitty)?;
+        self.kitty_taken = true;
+        Ok(())
+    }
+
+    pub fn kitty(&self) -> &[Card] {
+        &self.kitty
+    }
+
+    pub fn kitty_size(&self) -> usize {
+        self.kitty_size
+    }
+
+    pub fn finalized(&self) -> bool {
+        self.finalized
+    }
+
+    pub fn kitty_taken(&self) -> bool {
+        self.kitty_taken
+    }
+
+    pub fn exchanger(&self) -> PlayerID {
+        self.exchanger
+    }
+
+    pub fn game_mode(&self) -> &GameMode {
+        &self.game_mode
     }
 
     pub fn move_card_to_kitty(&mut self, id: PlayerID, card: Card) -> Result<(), Error> {
@@ -255,6 +297,7 @@ impl ExchangePhase {
             },
         };
         self.finalized = false;
+        self.kitty_taken = false;
         self.epoch += 1;
         self.exchanger = winning_bid.id;
 

@@ -11,7 +11,7 @@ use shengji_mechanics::bidding::{
     BidPolicy, BidReinforcementPolicy, BidTakebackPolicy, JokerBidPolicy,
 };
 use shengji_mechanics::deck::Deck;
-use shengji_mechanics::player::Player;
+use shengji_mechanics::player::{ModelSource, Player};
 use shengji_mechanics::scoring::GameScoringParameters;
 use shengji_mechanics::trick::{
     BombPolicy, CompoundFormats, ThrowEvaluationPolicy, TractorRequirements, TrickDrawPolicy,
@@ -404,6 +404,17 @@ impl PropagatedState {
 
         msgs.extend(self.num_players_changed()?);
         Ok((id, msgs))
+    }
+
+    /// Marks a player (or observer) as AI-controlled, or clears the marker.
+    pub fn set_ai(&mut self, id: PlayerID, ai: Option<ModelSource>) -> Result<(), Error> {
+        for p in self.players.iter_mut().chain(self.observers.iter_mut()) {
+            if p.id == id {
+                p.ai = ai;
+                return Ok(());
+            }
+        }
+        bail!("player not found")
     }
 
     pub fn reorder_players(&mut self, order: &[PlayerID]) -> Result<(), Error> {

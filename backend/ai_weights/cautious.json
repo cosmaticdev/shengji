@@ -1,0 +1,14 @@
+{
+  "name": "Cautious Carl",
+  "description": "Bids rarely, hoards points and high cards, almost never throws.",
+  "weights": {
+    "randomness": 0.02,
+    "bid_threshold": 0.6,
+    "bid_aggression": 0.2,
+    "point_avoidance": 0.95,
+    "point_greed": 0.3,
+    "trump_eagerness": 0.25,
+    "pair_preference": 0.8,
+    "throw_eagerness": 0.05
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "Aggressive Ada",
+  "description": "Bids early and often, throws aggressively, fights for every point.",
+  "weights": {
+    "randomness": 0.05,
+    "bid_threshold": 0.15,
+    "bid_aggression": 0.9,
+    "point_avoidance": 0.2,
+    "point_greed": 0.9,
+    "trump_eagerness": 0.7,
+    "pair_preference": 0.4,
+    "throw_eagerness": 0.8
+  }
+}

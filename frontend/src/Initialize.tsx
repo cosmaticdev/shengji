@@ -3,6 +3,7 @@ import { Tooltip } from "react-tooltip";
 import ReactModal from "react-modal";
 import { EmojiStyle } from "emoji-picker-react";
 import ReadyCheck from "./ReadyCheck";
+import AIControls from "./AIControls";
 import LandlordSelector from "./LandlordSelector";
 import NumDecksSelector from "./NumDecksSelector";
 import KittySizeSelector from "./KittySizeSelector";
@@ -1273,6 +1274,7 @@ const Initialize = (props: IProps): JSX.Element => {
         players={props.state.propagated.players}
         onKick={(playerId: number) => send({ Kick: playerId })}
       />
+      <AIControls players={props.state.propagated.players} />
       <div className="game-settings">
         <h3>Game settings</h3>
         <div>

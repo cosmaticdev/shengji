@@ -14,6 +14,7 @@ use shengji_mechanics::trick::{
 };
 use shengji_mechanics::types::{Card, PlayerID, Rank};
 
+use crate::ai::AiPlayerSpec;
 use crate::game_state::{initialize_phase::InitializePhase, GameState};
 use crate::message::MessageVariant;
 use crate::settings::{
@@ -122,6 +123,11 @@ impl InteractiveGame {
             (Action::MakePlayer(id), GameState::Initialize(ref mut state)) => {
                 info!(logger, "Making observer a player"; "id" => id.0);
                 state.make_player(id)?
+            }
+            (Action::AddAIPlayer(ref spec), GameState::Initialize(ref mut state)) => {
+                info!(logger, "Adding AI player"; "model" => format!("{:?}", spec.model));
+                let (_, msgs) = state.add_ai_player(spec.name.clone(), spec.model.clone())?;
+                msgs
             }
             (Action::SetNumDecks(num_decks), GameState::Initialize(ref mut state)) => {
                 info!(logger, "Setting number of decks"; "num_decks" => num_decks);
@@ -349,6 +355,11 @@ impl InteractiveGame {
                 state.finalize(id)?;
                 vec![MessageVariant::PutDownCards]
             }
+            (Action::TakeKitty, GameState::Exchange(ref mut state)) => {
+                info!(logger, "Taking all kitty cards into hand");
+                state.take_kitty(id)?;
+                vec![]
+            }
             (Action::MoveCardToKitty(card), GameState::Exchange(ref mut state)) => {
                 info!(logger, "Moving card to kitty");
                 state.move_card_to_kitty(id, card)?;
@@ -434,6 +445,7 @@ pub enum Action {
     ResetGame,
     MakeObserver(PlayerID),
     MakePlayer(PlayerID),
+    AddAIPlayer(AiPlayerSpec),
     SetChatLink(Option<String>),
     SetNumDecks(Option<usize>),
     SetSpecialDecks(Vec<Deck>),
@@ -478,6 +490,7 @@ pub enum Action {
     Bid(Card, usize),
     PickUpKitty,
     PutDownKitty,
+    TakeKitty,
     MoveCardToKitty(Card),
     MoveCardToHand(Card),
     SetFriends(Vec<FriendSelection>),

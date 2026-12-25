@@ -6,8 +6,10 @@ use rand::{seq::SliceRandom, RngCore};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use shengji_mechanics::player::ModelSource;
 use shengji_mechanics::types::{Card, Number, PlayerID, Rank, ALL_SUITS};
 
+use crate::message::MessageVariant;
 use crate::settings::{GameMode, GameModeSettings, GameStartPolicy, PropagatedState};
 
 use crate::game_state::DrawPhase;
@@ -34,6 +36,39 @@ impl InitializePhase {
 
     pub fn propagated_mut(&mut self) -> &mut PropagatedState {
         &mut self.propagated
+    }
+
+    /// Adds an AI-controlled player to the lobby.
+    pub fn add_ai_player(
+        &mut self,
+        name: Option<String>,
+        model: ModelSource,
+    ) -> Result<(PlayerID, Vec<MessageVariant>), Error> {
+        let base = name.unwrap_or_else(|| default_ai_name(&model));
+        let base = if base.chars().count() > 24 {
+            base.chars().take(24).collect::<String>()
+        } else {
+            base
+        };
+        let mut candidate = base.clone();
+        let mut counter = 2usize;
+        while self
+            .propagated
+            .players
+            .iter()
+            .chain(self.propagated.observers.iter())
+            .any(|p| p.name == candidate)
+        {
+            candidate = format!("{base} {counter}");
+            counter += 1;
+            if counter > 1000 {
+                bail!("couldn't find a unique name for the AI player");
+            }
+        }
+        let (id, mut msgs) = self.propagated.add_player(candidate)?;
+        self.propagated.set_ai(id, Some(model.clone()))?;
+        msgs.push(MessageVariant::AIPlayerAdded { player: id, model });
+        Ok((id, msgs))
     }
 
     pub fn start(&self, id: PlayerID) -> Result<DrawPhase, Error> {
@@ -229,6 +264,15 @@ impl Deref for InitializePhase {
 
     fn deref(&self) -> &PropagatedState {
         &self.propagated
+    }
+}
+
+/// Generates a default name for an AI player based on its model.
+fn default_ai_name(model: &ModelSource) -> String {
+    match model {
+        ModelSource::Preset(name) => format!("AI-{name}"),
+        ModelSource::Uploaded(_) => "AI-custom".to_string(),
+        ModelSource::External => "External AI".to_string(),
     }
 }
 

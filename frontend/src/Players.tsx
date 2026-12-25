@@ -56,6 +56,9 @@ const Players = (props: IProps): JSX.Element => {
 
             const descriptor = makeDescriptor(player);
 
+            if (player.ai !== null && player.ai !== undefined) {
+              descriptor.push(" (AI)");
+            }
             if (player.id === landlord) {
               descriptor.push(" (当庄)");
             }
@@ -94,6 +97,9 @@ const Players = (props: IProps): JSX.Element => {
             const className = classNames("player observer", { movable });
             const descriptor = makeDescriptor(player);
 
+            if (player.ai !== null && player.ai !== undefined) {
+              descriptor.push(" (AI)");
+            }
             if (player.name === name) {
               descriptor.push(" (You!)");
             }

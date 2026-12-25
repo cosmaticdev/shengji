@@ -1,0 +1,14 @@
+{
+  "name": "Point Hunter",
+  "description": "Lives for point tricks: bids hard and contests every 5, 10 and K.",
+  "weights": {
+    "randomness": 0.04,
+    "bid_threshold": 0.25,
+    "bid_aggression": 0.8,
+    "point_avoidance": 0.3,
+    "point_greed": 1.0,
+    "trump_eagerness": 0.6,
+    "pair_preference": 0.5,
+    "throw_eagerness": 0.5
+  }
+}

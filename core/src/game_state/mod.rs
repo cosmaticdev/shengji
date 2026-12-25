@@ -258,24 +258,28 @@ mod tests {
                 name: "p1".into(),
                 level: R2,
                 metalevel: 0,
+                ai: None,
             },
             Player {
                 id: PlayerID(1),
                 name: "p2".into(),
                 level: R2,
                 metalevel: 0,
+                ai: None,
             },
             Player {
                 id: PlayerID(2),
                 name: "p3".into(),
                 level: R2,
                 metalevel: 0,
+                ai: None,
             },
             Player {
                 id: PlayerID(3),
                 name: "p4".into(),
                 level: R2,
                 metalevel: 0,
+                ai: None,
             },
         ]
     }

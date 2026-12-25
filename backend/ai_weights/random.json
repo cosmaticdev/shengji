@@ -1,0 +1,14 @@
+{
+  "name": "Random Ron",
+  "description": "Plays completely randomly. Good for chaos and testing.",
+  "weights": {
+    "randomness": 1.0,
+    "bid_threshold": 0.9,
+    "bid_aggression": 0.1,
+    "point_avoidance": 0.0,
+    "point_greed": 0.0,
+    "trump_eagerness": 0.5,
+    "pair_preference": 0.0,
+    "throw_eagerness": 0.1
+  }
+}

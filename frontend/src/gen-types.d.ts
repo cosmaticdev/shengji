@@ -13,6 +13,7 @@ export type Action =
       | "RevealCard"
       | "PickUpKitty"
       | "PutDownKitty"
+      | "TakeKitty"
       | "BeginPlay"
       | "EndTrick"
       | "TakeBackCards"
@@ -26,6 +27,9 @@ export type Action =
     }
   | {
       MakePlayer: number;
+    }
+  | {
+      AddAIPlayer: AiPlayerSpec;
     }
   | {
       SetChatLink: string | null;
@@ -167,6 +171,17 @@ export type Action =
        */
       PlayCardsWithHint: [Card[], TrickUnit[]];
     };
+/**
+ * Identifies the model that controls an AI player.
+ */
+export type ModelSource =
+  | {
+      Preset: string;
+    }
+  | {
+      Uploaded: string;
+    }
+  | "External";
 export type Number = string;
 export type FriendSelectionPolicy =
   | "Unrestricted"
@@ -383,6 +398,12 @@ export type MessageVariant =
   | {
       player: number;
       type: "JoinedGame";
+      [k: string]: unknown;
+    }
+  | {
+      model: ModelSource;
+      player: number;
+      type: "AIPlayerAdded";
       [k: string]: unknown;
     }
   | {
@@ -649,6 +670,8 @@ export type MessageVariant =
 
 export interface _Combined {
   action: Action;
+  ai_player_spec: AiPlayerSpec;
+  ai_weights: AiWeights;
   batch_card_info_request: BatchCardInfoRequest;
   batch_card_info_response: BatchCardInfoResponse;
   can_play_cards_request: CanPlayCardsRequest;
@@ -668,11 +691,26 @@ export interface _Combined {
   find_viable_plays_response: FindViablePlaysResult;
   found_viable_play: FoundViablePlay;
   game_message: GameMessage;
+  model_source: ModelSource;
   next_threshold_reachable_request: NextThresholdReachableRequest;
   score_segment: ScoreSegment;
   sort_and_group_cards_request: SortAndGroupCardsRequest;
   sort_and_group_cards_response: SortAndGroupCardsResponse;
   suit_group: SuitGroup;
+  [k: string]: unknown;
+}
+/**
+ * Specification for adding an AI player to a lobby.
+ */
+export interface AiPlayerSpec {
+  /**
+   * The model that should control the player.
+   */
+  model: ModelSource;
+  /**
+   * Requested player name; a unique default is generated when omitted.
+   */
+  name?: string | null;
   [k: string]: unknown;
 }
 export interface Deck {
@@ -737,6 +775,43 @@ export interface OrderedCard {
   card: Card;
   trump: Trump;
   [k: string]: unknown;
+}
+/**
+ * Weights parameterizing the heuristic policy. All values are in `0.0..=1.0`.
+ */
+export interface AiWeights {
+  /**
+   * Scales how many cards the bot bids and how often it bids on a whim.
+   */
+  bid_aggression?: number;
+  /**
+   * Minimum hand strength (0..1) required before the bot will bid.
+   */
+  bid_threshold?: number;
+  /**
+   * Bonus for leading grouped cards (pairs, tractors) instead of singles.
+   */
+  pair_preference?: number;
+  /**
+   * Penalty for playing point cards (5/10/K) when not contesting a trick.
+   */
+  point_avoidance?: number;
+  /**
+   * Bonus for winning tricks that contain points.
+   */
+  point_greed?: number;
+  /**
+   * Probability of picking a random legal play instead of the best one.
+   */
+  randomness?: number;
+  /**
+   * Bonus for attempting multi-unit throws when leading.
+   */
+  throw_eagerness?: number;
+  /**
+   * Willingness to spend trump cards (high values use trump liberally).
+   */
+  trump_eagerness?: number;
 }
 export interface BatchCardInfoRequest {
   requests: CardInfoRequest[];
@@ -894,6 +969,10 @@ export interface Bid {
   [k: string]: unknown;
 }
 export interface Player {
+  /**
+   * Set when this player is controlled by an AI model rather than a human.
+   */
+  ai?: ModelSource | null;
   id: number;
   level: MaxRank;
   metalevel: number;
@@ -1000,6 +1079,7 @@ export interface ExchangePhase {
   hands: Hands;
   kitty: Card[];
   kitty_size: number;
+  kitty_taken?: boolean;
   landlord: number;
   num_decks: number;
   player_requested_reset?: number | null;

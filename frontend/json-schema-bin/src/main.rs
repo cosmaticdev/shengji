@@ -1,7 +1,9 @@
 use std::env;
 
 use schemars::{schema_for, JsonSchema};
+use shengji_core::ai::{AiPlayerSpec, AiWeights};
 use shengji_core::interactive::Action;
+use shengji_mechanics::player::ModelSource;
 use shengji_types::wasm_rpc::{
     BatchCardInfoRequest, BatchCardInfoResponse, CanPlayCardsRequest, CanPlayCardsResponse,
     CardInfo, CardInfoRequest, ComputeScoreRequest, ComputeScoreResponse,
@@ -17,6 +19,9 @@ use tempdir::TempDir;
 pub struct _Combined {
     pub action: Action,
     pub game_message: GameMessage,
+    pub ai_player_spec: AiPlayerSpec,
+    pub ai_weights: AiWeights,
+    pub model_source: ModelSource,
     pub find_viable_plays_request: FindViablePlaysRequest,
     pub find_viable_plays_response: FindViablePlaysResult,
     pub found_viable_play: FoundViablePlay,

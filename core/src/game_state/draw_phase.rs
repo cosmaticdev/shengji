@@ -74,6 +74,22 @@ impl DrawPhase {
         &mut self.propagated
     }
 
+    pub fn hands(&self) -> &Hands {
+        &self.hands
+    }
+
+    pub fn bids(&self) -> &[Bid] {
+        &self.bids
+    }
+
+    pub fn autobid(&self) -> Option<Bid> {
+        self.autobid
+    }
+
+    pub fn num_decks(&self) -> usize {
+        self.num_decks
+    }
+
     pub fn removed_cards(&self) -> &[Card] {
         &self.removed_cards
     }

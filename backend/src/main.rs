@@ -35,6 +35,8 @@ use shengji_mechanics::types::FULL_DECK;
 use shengji_types::ZSTD_ZSTD_DICT;
 use storage::{HashMapStorage, Storage};
 
+mod ai_driver;
+mod ai_registry;
 mod serving_types;
 mod shengji_handler;
 mod state_dump;
@@ -119,9 +121,20 @@ async fn main() -> Result<(), anyhow::Error> {
         stats.clone(),
     ));
 
+    let ai_registry =
+        ai_registry::AiModelRegistry::load(ROOT_LOGGER.new(o!("component" => "ai_registry")));
+
+    tokio::task::spawn(ai_driver::run_driver(
+        backend_storage.clone(),
+        ai_registry.clone(),
+        ROOT_LOGGER.new(o!("component" => "ai_driver")),
+    ));
+
     let app = Router::new()
         .route("/api", get(handle_websocket))
         .route("/api/rpc", post(wasm_rpc_handler::handle_wasm_rpc))
+        .route("/api/ai_models", get(ai_registry::list_models))
+        .route("/api/ai_weights", post(ai_registry::upload_weights))
         .route(
             "/default_settings.json",
             get(|| async { Json(settings::PropagatedState::default()) }),
@@ -195,7 +208,8 @@ async fn main() -> Result<(), anyhow::Error> {
     let app = app
         .layer(cors)
         .layer(Extension(backend_storage))
-        .layer(Extension(stats));
+        .layer(Extension(stats))
+        .layer(Extension(ai_registry));
 
     axum::Server::bind(&SocketAddr::from(([0, 0, 0, 0], 3030)))
         .serve(app.into_make_service())
