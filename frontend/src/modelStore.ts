@@ -11,6 +11,7 @@ export interface StoredModelInfo {
   kind: ModelKind;
   name: string;
   size: number;
+  params?: number;
   createdAt: number;
 }
 
@@ -62,11 +63,13 @@ function generateId(): string {
   return `local-${Date.now().toString(36)}-${random[0].toString(36)}${random[1].toString(36)}`;
 }
 
-/** Saves a model file locally and returns its id. */
+/** Saves a model file locally and returns its id. `params` is the optional
+ * parameter count shown in the model list. */
 export async function saveModel(
   kind: ModelKind,
   name: string,
   bytes: ArrayBuffer,
+  params?: number,
 ): Promise<string> {
   const db = await openDb();
   const id = generateId();
@@ -75,6 +78,7 @@ export async function saveModel(
     kind,
     name,
     size: bytes.byteLength,
+    params,
     createdAt: Date.now(),
     bytes,
   };
@@ -95,11 +99,12 @@ export async function listModels(kind?: ModelKind): Promise<StoredModelInfo[]> {
   const all = await tx(db, "readonly", (store) => store.getAll());
   return (all as StoredModel[])
     .filter((m) => kind === undefined || m.kind === kind)
-    .map(({ id, kind: k, name, size, createdAt }) => ({
+    .map(({ id, kind: k, name, size, params, createdAt }) => ({
       id,
       kind: k,
       name,
       size,
+      params,
       createdAt,
     }))
     .sort((a, b) => b.createdAt - a.createdAt);
