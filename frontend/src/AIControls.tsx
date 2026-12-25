@@ -226,6 +226,26 @@ const AIControls = (props: IProps): JSX.Element => {
           Fill lobby with AI
         </button>
       </div>
+      {selection === "external" && (
+        <>
+          <p>
+            <small style={{ color: "#b45309" }}>
+              Warning: external agents are LLM-driven and can use a lot of
+              tokens while thinking and playing — keep an eye on usage.
+            </small>
+          </p>
+          {agentCount > 1 && (
+            <p>
+              <small style={{ color: "#b45309" }}>
+                Warning: with multiple external agents, the copied prompt
+                instructs them to strictly not cheat off each other, but
+                cheating is still possible — a single controlling agent could
+                share information between its subagents.
+              </small>
+            </p>
+          )}
+        </>
+      )}
       {selectedPreset !== undefined && (
         <p>
           <small>{selectedPreset.description}</small>
