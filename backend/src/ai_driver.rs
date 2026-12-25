@@ -131,7 +131,10 @@ async fn process_room<S: Storage<VersionedGame, E>, E: std::fmt::Debug + Send>(
         for (pid, model) in &ai_players {
             let weights = match registry.resolve(model) {
                 Some(w) => w,
-                None => continue, // External models are driven over the websocket.
+                // Custom models (uploaded weights, browser networks) run in
+                // the host's browser; external agents connect over the
+                // websocket. The server only executes built-in presets.
+                None => continue,
             };
             if let Some(action) =
                 shengji_core::ai::choose_action(&vg.game, *pid, &weights, rng, stable_ms)

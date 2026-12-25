@@ -12,6 +12,7 @@ import Chat from "./Chat";
 import Play from "./Play";
 import DebugInfo from "./DebugInfo";
 import TitleHandler from "./TitleHandler";
+import AiRunnerManager from "./AiRunnerManager";
 import ResetButton from "./ResetButton";
 
 import type { JSX } from "react";
@@ -144,6 +145,7 @@ const Root = (): JSX.Element => {
               />
             ) : null}
             {state.settings.showDebugInfo ? <DebugInfo /> : null}
+            <AiRunnerManager />
           </div>
           <Chat messages={state.messages} />
           <hr />

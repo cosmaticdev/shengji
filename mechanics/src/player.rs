@@ -6,21 +6,34 @@ use crate::types::{Number, PlayerID, Rank};
 /// Identifies the model that controls an AI player.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ModelSource {
-    /// One of the built-in preset weight files, identified by name.
+    /// One of the built-in preset weight files, identified by name. Presets
+    /// are executed by the server.
     Preset(String),
-    /// A user-uploaded weights file, identified by its upload id.
+    /// A user-uploaded weights file, identified by its upload id. Custom
+    /// models are executed in the host's browser, never on the server.
     Uploaded(String),
     /// Controlled live by an external agent over the game websocket.
     External,
+    /// A Shengji-Bot network (.npz) uploaded by the user, identified by its
+    /// upload id. Executed in the host's browser, never on the server.
+    Browser(String),
 }
 
 impl ModelSource {
     pub fn description(&self) -> String {
         match self {
             ModelSource::Preset(name) => format!("preset model {name}"),
-            ModelSource::Uploaded(name) => format!("uploaded model {name}"),
+            ModelSource::Uploaded(name) => format!("uploaded model {name} (browser-run)"),
             ModelSource::External => "external websocket agent".to_string(),
+            ModelSource::Browser(name) => format!("browser model {name}"),
         }
+    }
+
+    /// Whether the server executes this model itself. Only built-in presets
+    /// do; every custom model runs in the host's browser or over the
+    /// websocket.
+    pub fn server_executed(&self) -> bool {
+        matches!(self, ModelSource::Preset(_))
     }
 }
 

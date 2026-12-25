@@ -4,6 +4,15 @@ import { AppStateContext } from "./AppStateProvider";
 import { WebsocketContext } from "./WebsocketProvider";
 import { buildAgentInviteBlob } from "./agentInvite";
 import { AiWeights, ModelSource, Player } from "./gen-types";
+import { parseNpz } from "./shengjiBot/npz";
+import { modelFromNpz, ShengjiBotModel } from "./shengjiBot/net";
+import {
+  benchmarkModel,
+  benchmarkWarnings,
+  formatBytes,
+  BenchmarkResult,
+  BenchmarkWarnings,
+} from "./shengjiBot/benchmark";
 
 import type { JSX } from "react";
 
@@ -22,13 +31,14 @@ interface UploadedModelInfo {
 interface AiModelsResponse {
   presets: PresetModelInfo[];
   uploaded: UploadedModelInfo[];
+  browser: UploadedModelInfo[];
 }
 
 interface IProps {
   players: Player[];
 }
 
-type ModelSelection = string; // "preset:<id>" | "uploaded:<id>" | "external"
+type ModelSelection = string; // "preset:<id>" | "uploaded:<id>" | "browser:<id>" | "external"
 
 const selectionToModelSource = (selection: ModelSelection): ModelSource => {
   if (selection === "external") {
@@ -37,6 +47,9 @@ const selectionToModelSource = (selection: ModelSelection): ModelSource => {
   const [kind, id] = selection.split(":", 2);
   if (kind === "uploaded") {
     return { Uploaded: id };
+  }
+  if (kind === "browser") {
+    return { Browser: id };
   }
   return { Preset: id };
 };
@@ -48,6 +61,9 @@ const modelSourceLabel = (model: ModelSource): string => {
   if ("Preset" in model) {
     return `preset ${model.Preset}`;
   }
+  if ("Browser" in model) {
+    return `browser model ${model.Browser}`;
+  }
   return `uploaded ${model.Uploaded}`;
 };
 
@@ -57,12 +73,22 @@ const AIControls = (props: IProps): JSX.Element => {
   const [models, setModels] = React.useState<AiModelsResponse>({
     presets: [],
     uploaded: [],
+    browser: [],
   });
   const [selection, setSelection] = React.useState<ModelSelection>("");
   const [uploadError, setUploadError] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState<boolean>(false);
   const [agentCount, setAgentCount] = React.useState<number>(1);
+  const [npzInfo, setNpzInfo] = React.useState<{
+    name: string;
+    model: ShengjiBotModel;
+    result: BenchmarkResult;
+    warnings: BenchmarkWarnings;
+  } | null>(null);
+  const [npzError, setNpzError] = React.useState<string | null>(null);
+  const [npzBusy, setNpzBusy] = React.useState<boolean>(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const npzInputRef = React.useRef<HTMLInputElement>(null);
 
   const refreshModels = React.useCallback(() => {
     fetch("/api/ai_models")
@@ -184,6 +210,42 @@ const AIControls = (props: IProps): JSX.Element => {
     reader.readAsText(file);
   };
 
+  const uploadNpz = (file: File): void => {
+    setNpzError(null);
+    setNpzInfo(null);
+    setNpzBusy(true);
+    const name = file.name.replace(/\.npz$/i, "");
+    file
+      .arrayBuffer()
+      .then((buf) => parseNpz(new Uint8Array(buf)))
+      .then((parsed) => {
+        const model = modelFromNpz(parsed);
+        // Benchmark on synthetic situations so the user sees response speed
+        // and memory needs before adding the model to a lobby.
+        const result = benchmarkModel(model);
+        const warnings = benchmarkWarnings(result, model.meta.worlds);
+        setNpzInfo({ name, model, result, warnings });
+        return fetch(`/api/ai_npz?name=${encodeURIComponent(name)}`, {
+          method: "POST",
+          body: file,
+        });
+      })
+      .then((r) => {
+        if (!r.ok) {
+          return r.text().then((t) => {
+            throw new Error(t);
+          });
+        }
+        return r.json();
+      })
+      .then((resp: { id: string }) => {
+        refreshModels();
+        setSelection(`browser:${resp.id}`);
+      })
+      .catch((e) => setNpzError(`Model upload failed: ${(e as Error).message}`))
+      .finally(() => setNpzBusy(false));
+  };
+
   const selectedPreset = models.presets.find(
     (p) => selection === `preset:${p.id}`,
   );
@@ -205,7 +267,12 @@ const AIControls = (props: IProps): JSX.Element => {
             ))}
             {models.uploaded.map((u) => (
               <option value={`uploaded:${u.id}`} key={u.id}>
-                {u.name} (uploaded)
+                {u.name} (uploaded, runs in your browser)
+              </option>
+            ))}
+            {models.browser.map((b) => (
+              <option value={`browser:${b.id}`} key={b.id}>
+                {b.name} (browser network)
               </option>
             ))}
             <option value="external">External agent (websocket)</option>
@@ -271,6 +338,100 @@ const AIControls = (props: IProps): JSX.Element => {
           <p>
             <small style={{ color: "red" }}>{uploadError}</small>
           </p>
+        )}
+        <p>
+          <small>
+            Uploaded weight models run in your browser, not on the server.
+          </small>
+        </p>
+      </div>
+      <div>
+        <label>
+          Upload Shengji-Bot network (.npz):{" "}
+          <input
+            ref={npzInputRef}
+            type="file"
+            accept=".npz,application/octet-stream"
+            disabled={npzBusy}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file !== undefined) {
+                uploadNpz(file);
+              }
+              e.target.value = "";
+            }}
+          />
+        </label>
+        {npzBusy && (
+          <p>
+            <small>Parsing and benchmarking model...</small>
+          </p>
+        )}
+        {npzError !== null && (
+          <p>
+            <small style={{ color: "red" }}>{npzError}</small>
+          </p>
+        )}
+        {npzInfo !== null && (
+          <div>
+            <p>
+              <small>
+                Model <b>{npzInfo.name}</b>: tier {npzInfo.model.meta.tier},{" "}
+                {npzInfo.result.parameterCount.toLocaleString()} parameters,{" "}
+                {formatBytes(npzInfo.result.memoryBytes)} of weights. Benchmark:{" "}
+                <b>{npzInfo.result.msPerMove.toFixed(1)} ms/move</b> (worst{" "}
+                {npzInfo.result.maxMsPerMove.toFixed(1)} ms, ~
+                {npzInfo.result.candidatesPerMove.toFixed(0)} candidates/move
+                over {npzInfo.result.decisions} situations). The model runs
+                entirely in your browser while you are in the room.
+              </small>
+            </p>
+            {npzInfo.warnings.verySlow && (
+              <p>
+                <small style={{ color: "red" }}>
+                  Warning: this model is slow (
+                  {npzInfo.result.msPerMove.toFixed(0)} ms/move). Moves may take
+                  a noticeable moment; slower machines will be worse.
+                </small>
+              </p>
+            )}
+            {npzInfo.warnings.slow && !npzInfo.warnings.verySlow && (
+              <p>
+                <small style={{ color: "#b45309" }}>
+                  Caution: this model takes{" "}
+                  {npzInfo.result.msPerMove.toFixed(0)} ms/move on this machine.
+                </small>
+              </p>
+            )}
+            {npzInfo.warnings.memoryHuge && (
+              <p>
+                <small style={{ color: "red" }}>
+                  Warning: this model needs{" "}
+                  {formatBytes(npzInfo.result.memoryBytes)} of memory for its
+                  weights. Very large models can strain or crash browser tabs.
+                </small>
+              </p>
+            )}
+            {npzInfo.warnings.memoryHeavy && !npzInfo.warnings.memoryHuge && (
+              <p>
+                <small style={{ color: "#b45309" }}>
+                  Caution: this model needs{" "}
+                  {formatBytes(npzInfo.result.memoryBytes)} of memory for its
+                  weights.
+                </small>
+              </p>
+            )}
+            {npzInfo.warnings.searchDisabled && (
+              <p>
+                <small style={{ color: "#b45309" }}>
+                  Note: this model uses look-ahead search in its reference
+                  engine (worlds={npzInfo.model.meta.worlds}). The browser runs
+                  it network-only, without search, so it will play weaker than
+                  in the reference engine.
+                </small>
+              </p>
+            )}
+          </div>
         )}
       </div>
       <div>

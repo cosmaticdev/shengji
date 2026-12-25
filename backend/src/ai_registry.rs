@@ -47,10 +47,17 @@ pub struct UploadedModelInfo {
     pub name: String,
 }
 
+/// A user-uploaded Shengji-Bot network (.npz), stored for browser execution.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserModel {
+    pub name: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct AiModelsResponse {
     pub presets: Vec<PresetModelInfo>,
     pub uploaded: Vec<UploadedModelInfo>,
+    pub browser: Vec<UploadedModelInfo>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +78,7 @@ pub struct AiModelRegistry {
     logger: Logger,
     presets: Arc<HashMap<String, (String, PresetModel)>>,
     uploaded: Arc<std::sync::Mutex<HashMap<String, UploadedModel>>>,
+    browser: Arc<std::sync::Mutex<HashMap<String, BrowserModel>>>,
     upload_dir: PathBuf,
     next_upload_id: Arc<AtomicUsize>,
 }
@@ -183,6 +191,7 @@ impl AiModelRegistry {
             logger: logger.clone(),
             presets: Arc::new(presets),
             uploaded: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            browser: Arc::new(std::sync::Mutex::new(HashMap::new())),
             upload_dir,
             next_upload_id: Arc::new(AtomicUsize::new(1)),
         };
@@ -205,6 +214,25 @@ impl AiModelRegistry {
                             registry.uploaded.lock().unwrap().insert(id, model);
                         }
                     }
+                } else if path.extension().map(|e| e == "npz").unwrap_or(false) {
+                    // Browser models: the .npz holds the weights, a sidecar
+                    // .json holds the display name.
+                    let id = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let sidecar = path.with_extension("npz.json");
+                    let name = std::fs::read_to_string(&sidecar)
+                        .ok()
+                        .and_then(|c| serde_json::from_str::<BrowserModel>(&c).ok())
+                        .map(|m| m.name)
+                        .unwrap_or_else(|| id.clone());
+                    info!(logger, "Reloaded browser AI model"; "id" => &id);
+                    registry
+                        .browser
+                        .lock()
+                        .unwrap()
+                        .insert(id, BrowserModel { name });
                 }
             }
         }
@@ -212,18 +240,14 @@ impl AiModelRegistry {
         registry
     }
 
-    /// Resolves a model source to weights. Returns None for external models
-    /// (controlled over the websocket) and unknown model ids.
+    /// Resolves a model source to weights for SERVER execution. Only built-in
+    /// presets run on the server; every custom model (uploaded weights,
+    /// browser networks) and external agents return None and are driven from
+    /// the host's browser or over the websocket.
     pub fn resolve(&self, model: &ModelSource) -> Option<AiWeights> {
         match model {
             ModelSource::Preset(id) => self.presets.get(id).map(|(_, m)| m.weights.clone()),
-            ModelSource::Uploaded(id) => self
-                .uploaded
-                .lock()
-                .unwrap()
-                .get(id)
-                .map(|m| m.weights.clone()),
-            ModelSource::External => None,
+            ModelSource::Uploaded(_) | ModelSource::External | ModelSource::Browser(_) => None,
         }
     }
 
@@ -249,7 +273,21 @@ impl AiModelRegistry {
                 name: m.name.clone(),
             })
             .collect();
-        AiModelsResponse { presets, uploaded }
+        let browser = self
+            .browser
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, m)| UploadedModelInfo {
+                id: id.clone(),
+                name: m.name.clone(),
+            })
+            .collect();
+        AiModelsResponse {
+            presets,
+            uploaded,
+            browser,
+        }
     }
 
     pub async fn add_upload(
@@ -290,6 +328,68 @@ impl AiModelRegistry {
         self.uploaded.lock().unwrap().insert(id.clone(), model);
         Ok(UploadWeightsResponse { id, name })
     }
+
+    /// Stores an uploaded Shengji-Bot network (.npz) for BROWSER execution.
+    /// The server never runs these weights; it only persists and serves the
+    /// file so the host's browser can load it.
+    pub async fn add_browser_upload(
+        &self,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<UploadWeightsResponse, String> {
+        if bytes.is_empty() {
+            return Err("empty model file".to_string());
+        }
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err("model file too large (64 MiB limit)".to_string());
+        }
+        let name = name.chars().take(64).collect::<String>();
+        if name.is_empty() {
+            return Err("name must not be empty".to_string());
+        }
+        let id = format!(
+            "b{}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            self.next_upload_id.fetch_add(1, Ordering::Relaxed)
+        );
+        if let Err(e) = std::fs::create_dir_all(&self.upload_dir) {
+            error!(self.logger, "Failed to create upload dir"; "error" => format!("{e:?}"));
+        }
+        let path = self.upload_dir.join(format!("{id}.npz"));
+        if let Err(e) = std::fs::write(&path, &bytes) {
+            error!(self.logger, "Failed to persist browser model"; "error" => format!("{e:?}"));
+            return Err(format!("failed to store model: {e}"));
+        }
+        let sidecar = self.upload_dir.join(format!("{id}.npz.json"));
+        let meta = BrowserModel { name: name.clone() };
+        if let Ok(contents) = serde_json::to_vec(&meta) {
+            let _ = std::fs::write(&sidecar, contents);
+        }
+        info!(self.logger, "Stored browser AI model"; "id" => &id, "bytes" => bytes.len());
+        self.browser.lock().unwrap().insert(id.clone(), meta);
+        Ok(UploadWeightsResponse { id, name })
+    }
+
+    /// Reads back a stored browser model file for the host's browser.
+    pub fn get_browser_upload(&self, id: &str) -> Option<Vec<u8>> {
+        if !self.browser.lock().unwrap().contains_key(id) {
+            return None;
+        }
+        // Reject path traversal: ids are generated, but validate anyway.
+        if id.contains('/') || id.contains('\\') || id.contains("..") {
+            return None;
+        }
+        let path = self.upload_dir.join(format!("{id}.npz"));
+        std::fs::read(&path).ok()
+    }
+
+    /// Reads back a stored uploaded weights file for browser execution.
+    pub fn get_uploaded_weights(&self, id: &str) -> Option<UploadedModel> {
+        self.uploaded.lock().unwrap().get(id).cloned()
+    }
 }
 
 pub async fn list_models(
@@ -305,6 +405,54 @@ pub async fn upload_weights(
     match registry.add_upload(request.name, request.weights).await {
         Ok(resp) => Ok(Json(resp)),
         Err(e) => Err((axum::http::StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UploadNpzQuery {
+    pub name: String,
+}
+
+/// Accepts an uploaded Shengji-Bot .npz network for browser execution.
+pub async fn upload_npz(
+    Extension(registry): Extension<AiModelRegistry>,
+    axum::extract::Query(query): axum::extract::Query<UploadNpzQuery>,
+    body: axum::body::Bytes,
+) -> Result<Json<UploadWeightsResponse>, (axum::http::StatusCode, String)> {
+    match registry
+        .add_browser_upload(query.name, body.to_vec())
+        .await
+    {
+        Ok(resp) => Ok(Json(resp)),
+        Err(e) => Err((axum::http::StatusCode::BAD_REQUEST, e)),
+    }
+}
+
+/// Serves a stored .npz network back to the host's browser.
+pub async fn get_npz(
+    Extension(registry): Extension<AiModelRegistry>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<axum::response::Response, (axum::http::StatusCode, String)> {
+    use axum::response::IntoResponse;
+    match registry.get_browser_upload(&id) {
+        Some(bytes) => Ok((
+            [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response()),
+        None => Err((axum::http::StatusCode::NOT_FOUND, "no such model".to_string())),
+    }
+}
+
+/// Serves a stored uploaded weights file back to the host's browser, which
+/// executes it locally (custom models never run on the server).
+pub async fn get_weights(
+    Extension(registry): Extension<AiModelRegistry>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<UploadedModel>, (axum::http::StatusCode, String)> {
+    match registry.get_uploaded_weights(&id) {
+        Some(model) => Ok(Json(model)),
+        None => Err((axum::http::StatusCode::NOT_FOUND, "no such model".to_string())),
     }
 }
 

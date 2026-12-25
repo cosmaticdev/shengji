@@ -135,6 +135,9 @@ async fn main() -> Result<(), anyhow::Error> {
         .route("/api/rpc", post(wasm_rpc_handler::handle_wasm_rpc))
         .route("/api/ai_models", get(ai_registry::list_models))
         .route("/api/ai_weights", post(ai_registry::upload_weights))
+        .route("/api/ai_npz", post(ai_registry::upload_npz))
+        .route("/api/ai_npz/:id", get(ai_registry::get_npz))
+        .route("/api/ai_weights/:id", get(ai_registry::get_weights))
         .route(
             "/default_settings.json",
             get(|| async { Json(settings::PropagatedState::default()) }),

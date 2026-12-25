@@ -273,6 +273,7 @@ fn default_ai_name(model: &ModelSource) -> String {
         ModelSource::Preset(name) => format!("AI-{name}"),
         ModelSource::Uploaded(_) => "AI-custom".to_string(),
         ModelSource::External => "External AI".to_string(),
+        ModelSource::Browser(_) => "Browser AI".to_string(),
     }
 }
 

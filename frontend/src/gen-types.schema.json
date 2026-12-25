@@ -2776,7 +2776,7 @@
       "description": "Identifies the model that controls an AI player.",
       "oneOf": [
         {
-          "description": "One of the built-in preset weight files, identified by name.",
+          "description": "One of the built-in preset weight files, identified by name. Presets are executed by the server.",
           "type": "object",
           "required": ["Preset"],
           "properties": {
@@ -2787,7 +2787,7 @@
           "additionalProperties": false
         },
         {
-          "description": "A user-uploaded weights file, identified by its upload id.",
+          "description": "A user-uploaded weights file, identified by its upload id. Custom models are executed in the host's browser, never on the server.",
           "type": "object",
           "required": ["Uploaded"],
           "properties": {
@@ -2801,6 +2801,17 @@
           "description": "Controlled live by an external agent over the game websocket.",
           "type": "string",
           "enum": ["External"]
+        },
+        {
+          "description": "A Shengji-Bot network (.npz) uploaded by the user, identified by its upload id. Executed in the host's browser, never on the server.",
+          "type": "object",
+          "required": ["Browser"],
+          "properties": {
+            "Browser": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
