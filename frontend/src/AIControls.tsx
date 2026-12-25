@@ -2,6 +2,7 @@ import * as React from "react";
 
 import { AppStateContext } from "./AppStateProvider";
 import { WebsocketContext } from "./WebsocketProvider";
+import { buildAgentInviteBlob } from "./agentInvite";
 import { AiWeights, ModelSource, Player } from "./gen-types";
 
 import type { JSX } from "react";
@@ -50,80 +51,6 @@ const modelSourceLabel = (model: ModelSource): string => {
   return `uploaded ${model.Uploaded}`;
 };
 
-const websocketUrl = (): string => {
-  const runtimeWebsocketHost = (window as any)._WEBSOCKET_HOST;
-  if (runtimeWebsocketHost !== undefined && runtimeWebsocketHost !== null) {
-    return runtimeWebsocketHost;
-  }
-  return (
-    (location.protocol === "https:" ? "wss://" : "ws://") +
-    location.host +
-    location.pathname +
-    (location.pathname.endsWith("/") ? "api" : "/api")
-  );
-};
-
-/**
- * Builds the invite blob that an external agent can use to patch into the
- * lobby and play the reserved slot live over the game websocket.
- */
-export const buildAgentInviteBlob = (
-  roomName: string,
-  slotName: string,
-): string => {
-  const url = websocketUrl();
-  return `=== Shengji AI agent invite ===
-Lobby ID (room): ${roomName}
-Server websocket: ${url}
-Slot player name: ${slotName}
-
-Patch in and play live:
-1. Connect a websocket to the server URL above.
-2. Send this join frame first (plain JSON text):
-   {"room_name":"${roomName}","name":"${slotName}","disable_compression":true}
-   Joining with the exact slot name takes over that AI slot. Join with a
-   different name to spectate as an observer instead.
-   "disable_compression":true makes the server send plain JSON text frames
-   (otherwise frames are zstd-compressed binary).
-3. Listen for live game updates (JSON text frames):
-   {"State":{"state":{...}}}  full game state, redacted to your perspective
-   {"Broadcast":{"data":{...},"message":"..."}}  action/chat log
-   {"Error":"..."}  your last command was rejected
-   Game state phases: "Initialize", "Draw", "Exchange", "Play" (top-level key
-   of "state"). Your player id is in state.*.propagated.players (match by
-   name); your own hand is in state.*.hands.hands["<id>"] (card -> count).
-4. Respond with commands (JSON text frames), when it is your turn:
-   {"Action":"DrawCard"}                 draw a card (Draw phase)
-   {"Action":{"Bid":["<card>",2]}}       bid 2 of a card (Draw/Exchange phase)
-   {"Action":"PickUpKitty"}              take the bottom, become exchanger
-   {"Action":"TakeKitty"}                move all bottom cards into your hand
-   {"Action":{"MoveCardToKitty":"<card>"}}  bury a card
-   {"Action":{"MoveCardToHand":"<card>"}}   take a card back from the bottom
-   {"Action":"PutDownKitty"}             finalize the bottom
-   {"Action":{"SetFriends":[{"card":"<card>","initial_skip":0}]}}  pick friends
-   {"Action":"BeginPlay"}                start the play phase (landlord)
-   {"Action":{"PlayCards":["<card>",...]}}  play cards (Play phase)
-   {"Action":"EndTrick"}                 finish a completed trick
-   Cards are single-character strings (Unicode playing-card glyphs); echo them
-   back verbatim exactly as they appear in state messages.
-
-Minimal zero-dependency Node.js (>= 22) example:
-
-const ws = new WebSocket("${url}");
-ws.addEventListener("open", () => {
-  ws.send(JSON.stringify({ room_name: "${roomName}", name: "${slotName}", disable_compression: true }));
-});
-ws.addEventListener("message", (ev) => {
-  const msg = JSON.parse(ev.data);
-  if (msg.Error) { console.error(msg.Error); return; }
-  if (!msg.State) return;
-  const state = msg.State.state;
-  // Inspect state, decide your move, then respond, e.g.:
-  // ws.send(JSON.stringify({ Action: "DrawCard" }));
-});
-`;
-};
-
 const AIControls = (props: IProps): JSX.Element => {
   const { send } = React.useContext(WebsocketContext);
   const { state: appState } = React.useContext(AppStateContext);
@@ -134,6 +61,7 @@ const AIControls = (props: IProps): JSX.Element => {
   const [selection, setSelection] = React.useState<ModelSelection>("");
   const [uploadError, setUploadError] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState<boolean>(false);
+  const [agentCount, setAgentCount] = React.useState<number>(1);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const refreshModels = React.useCallback(() => {
@@ -178,21 +106,24 @@ const AIControls = (props: IProps): JSX.Element => {
   const externalSlots = props.players.filter((p) => p.ai === "External");
 
   const copyAgentInvite = (): void => {
-    let slotName: string;
-    const existing = externalSlots[0];
-    if (existing !== undefined) {
-      slotName = existing.name;
-    } else {
-      // Reserve a new external slot with a unique name.
-      let counter = 1;
-      const taken = new Set(props.players.map((p) => p.name));
-      while (taken.has(`External AI ${counter}`)) {
+    const count = Math.max(1, Math.min(Math.floor(agentCount) || 1, 8));
+    // Reuse existing external slots first, then reserve additional slots
+    // with unique names so one prompt can control several players.
+    const names = externalSlots.map((p) => p.name).slice(0, count);
+    const taken = new Set(props.players.map((p) => p.name));
+    let counter = 1;
+    while (names.length < count) {
+      let name = `External AI ${counter}`;
+      while (taken.has(name)) {
         counter += 1;
+        name = `External AI ${counter}`;
       }
-      slotName = `External AI ${counter}`;
-      addAIPlayer("External", slotName);
+      taken.add(name);
+      names.push(name);
+      addAIPlayer("External", name);
+      counter += 1;
     }
-    const blob = buildAgentInviteBlob(appState.roomName, slotName);
+    const blob = buildAgentInviteBlob(appState.roomName, names);
     const done = (): void => {
       setCopied(true);
       setTimeout(() => setCopied(false), 3000);
@@ -323,12 +254,25 @@ const AIControls = (props: IProps): JSX.Element => {
         )}
       </div>
       <div>
+        <label>
+          Players to control:{" "}
+          <input
+            type="number"
+            min={1}
+            max={8}
+            value={agentCount}
+            onChange={(e) => setAgentCount(Number(e.target.value))}
+            style={{ width: "4em" }}
+          />
+        </label>
         <button className="normal" onClick={copyAgentInvite}>
           {copied
             ? "Copied!"
-            : externalSlots.length > 0
-              ? "Copy agent invite"
-              : "Copy agent invite (reserves a slot)"}
+            : agentCount > 1
+              ? `Copy agent invite (controls ${agentCount} players)`
+              : externalSlots.length > 0
+                ? "Copy agent invite"
+                : "Copy agent invite (reserves a slot)"}
         </button>
         {externalSlots.length > 0 && (
           <small>
