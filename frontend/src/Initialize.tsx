@@ -879,6 +879,20 @@ const Initialize = (props: IProps): JSX.Element => {
 
   const startGame = (evt: React.SyntheticEvent): void => {
     evt.preventDefault();
+    const checkedIn = props.state.propagated.checked_in ?? [];
+    const missing = props.state.propagated.players.filter(
+      (p) => p.ai === "External" && !checkedIn.includes(p.id),
+    );
+    if (
+      missing.length > 0 &&
+      !window.confirm(
+        `Warning: the websocket agent(s) for ${missing
+          .map((p) => p.name)
+          .join(", ")} have not checked in yet. Start the game anyway?`,
+      )
+    ) {
+      return;
+    }
     send({ Action: "StartGame" });
   };
 
@@ -1241,6 +1255,7 @@ const Initialize = (props: IProps): JSX.Element => {
         next={null}
         movable={true}
         name={props.name}
+        checkedIn={props.state.propagated.checked_in}
       />
       <p>
         Send link to other players to allow them to join the game:{" "}

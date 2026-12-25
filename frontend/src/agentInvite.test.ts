@@ -99,6 +99,14 @@ describe("buildAgentInviteBlob", () => {
     expect(single).not.toContain("ANTI-CHEAT RULES (critical)");
   });
 
+  it("instructs agents to check in after joining", () => {
+    expect(single).toContain("CHECK IN immediately after joining");
+    expect(single).toContain('{"Action":"CheckIn"}');
+    expect(single).toContain('orange "!"');
+    expect(multi).toContain("send its own");
+    expect(multi).toContain('{"Action":"CheckIn"} check-in');
+  });
+
   it("produces a stable, non-empty prompt", () => {
     expect(single.length).toBeGreaterThan(2000);
     expect(buildAgentInviteBlob(ROOM, ["External AI 1"], URL)).toBe(single);

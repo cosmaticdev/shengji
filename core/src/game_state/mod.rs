@@ -47,6 +47,15 @@ impl GameState {
         }
     }
 
+    pub fn propagated_mut(&mut self) -> &mut PropagatedState {
+        match self {
+            GameState::Initialize(p) => p.propagated_mut(),
+            GameState::Draw(p) => p.propagated_mut(),
+            GameState::Exchange(p) => p.propagated_mut(),
+            GameState::Play(p) => p.propagated_mut(),
+        }
+    }
+
     pub fn is_player(&self, id: PlayerID) -> bool {
         self.propagated().players.iter().any(|p| p.id == id)
     }

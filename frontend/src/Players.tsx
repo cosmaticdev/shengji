@@ -15,6 +15,7 @@ interface IProps {
   movable?: boolean;
   next?: number | null;
   name: string;
+  checkedIn?: number[];
 }
 
 const Players = (props: IProps): JSX.Element => {
@@ -27,6 +28,7 @@ const Players = (props: IProps): JSX.Element => {
     movable,
     next,
     name,
+    checkedIn,
   } = props;
   const { send } = React.useContext(WebsocketContext);
 
@@ -58,6 +60,22 @@ const Players = (props: IProps): JSX.Element => {
 
             if (player.ai !== null && player.ai !== undefined) {
               descriptor.push(" (AI)");
+            }
+            if (
+              player.ai === "External" &&
+              checkedIn !== undefined &&
+              !checkedIn.includes(player.id)
+            ) {
+              descriptor.push(
+                <span
+                  key={`checkin-${player.id}`}
+                  style={{ color: "orange", fontWeight: "bold" }}
+                  title="Websocket agent has not checked in yet"
+                >
+                  {" "}
+                  !
+                </span>,
+              );
             }
             if (player.id === landlord) {
               descriptor.push(" (当庄)");

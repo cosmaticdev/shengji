@@ -90,6 +90,15 @@ describeE2E("shengjiBot runner E2E", () => {
     const me = host.states[0].Initialize.propagated.players.find(
       (p: any) => p.name === "E2EHost",
     );
+    // Check in over the websocket and verify the lobby records it and
+    // broadcasts the check-in.
+    send(host.ws, "CheckIn");
+    await sleep(300);
+    const afterCheckIn = host.states[host.states.length - 1];
+    expect(afterCheckIn.Initialize.propagated.checked_in).toContain(me.id);
+    expect(host.broadcasts.some((b) => b.includes("has checked in"))).toBe(
+      true,
+    );
     send(host.ws, { MakeObserver: me.id });
     await sleep(300);
     for (const preset of ["aggressive", "cautious", "point_hunter"]) {

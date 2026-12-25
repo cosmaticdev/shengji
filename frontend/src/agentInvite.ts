@@ -49,8 +49,9 @@ You control multiple slots: ${slots.join(", ")}.
    before spawning anything.
 2. Then spawn ONE INDIVIDUAL SUBAGENT PER PLAYER. Give each subagent only
    its own details: its own slot name, the lobby ID, and the server URL.
-   Each subagent must open its OWN websocket connection and join with its
-   OWN slot name (join frames are listed below).
+   Each subagent must open its OWN websocket connection, join with its
+   OWN slot name (join frames are listed below), and send its own
+   {"Action":"CheckIn"} check-in immediately after joining (step 3 below).
 3. ANTI-CHEAT RULES (critical): the subagents must not share information
    with each other. The server redacts every player's view (you only ever
    see your own hand), and that must not be circumvented:
@@ -130,7 +131,13 @@ ${joinFrames}
    "disable_compression":true makes the server send plain JSON (otherwise
    frames are zstd-compressed binary). Note: frames still arrive as binary
    websocket messages containing JSON text — read them as text.
-3. Listen for live game updates (JSON text frames):
+3. CHECK IN immediately after joining (once per slot you control): send
+   {"Action":"CheckIn"}
+   This tells the lobby you are connected and ready. The host sees an
+   orange "!" next to any websocket slot whose agent has not checked in,
+   and is warned when starting the game if any websocket agent is
+   missing — so check in as soon as you join, before doing anything else.
+4. Listen for live game updates (JSON text frames):
    {"State":{"state":{...}}}   full game state, redacted to your perspective
    {"Broadcast":{"data":{...},"message":"..."}}   action/chat log
    {"Error":"..."}   your last command was rejected (no state changed)
@@ -138,7 +145,7 @@ ${joinFrames}
    "Exchange", or "Play". Find your player id in
    state.<phase>.propagated.players (match by your slot name); your own
    hand is state.<phase>.hands.hands["<id>"] (card -> count).
-4. Send commands as JSON text frames, ONLY when it is your turn:
+5. Send commands as JSON text frames, ONLY when it is your turn:
    {"Action":"DrawCard"}                   draw a card (Draw phase)
    {"Action":{"Bid":["<card>",2]}}         bid 2 of a card (Draw/Exchange)
    {"Action":"PickUpKitty"}                advance to exchange / over-bid
@@ -191,6 +198,7 @@ const slotName = process.argv[2] ?? ${JSON.stringify(slots[0])};
 const ws = new WebSocket(${JSON.stringify(url)});
 ws.addEventListener("open", () => {
   ws.send(JSON.stringify({ room_name: ${JSON.stringify(roomName)}, name: slotName, disable_compression: true }));
+  ws.send(JSON.stringify({ Action: "CheckIn" }));
 });
 ws.addEventListener("message", async (ev) => {
   const text = typeof ev.data === "string" ? ev.data : await ev.data.text();

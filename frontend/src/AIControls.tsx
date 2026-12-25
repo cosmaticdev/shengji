@@ -72,7 +72,7 @@ const AIControls = (props: IProps): JSX.Element => {
   const [selection, setSelection] = React.useState<ModelSelection>("");
   const [uploadError, setUploadError] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState<boolean>(false);
-  const [agentCount, setAgentCount] = React.useState<number>(1);
+  const [aiName, setAiName] = React.useState<string>("");
   const [uncheckedSlots, setUncheckedSlots] = React.useState<Set<number>>(
     new Set(),
   );
@@ -119,7 +119,10 @@ const AIControls = (props: IProps): JSX.Element => {
     if (selection === "" || selection === "custom") {
       return;
     }
-    addAIPlayer(selectionToModelSource(selection), null);
+    addAIPlayer(
+      selectionToModelSource(selection),
+      aiName.trim() === "" ? null : aiName.trim(),
+    );
   };
 
   const fillLobby = (): void => {
@@ -128,14 +131,20 @@ const AIControls = (props: IProps): JSX.Element => {
     }
     const needed = Math.max(4 - props.players.length, 0);
     for (let i = 0; i < needed; i++) {
-      addAIPlayer(selectionToModelSource(selection), null);
+      // The server auto-suffixes duplicate names ("Name 2", "Name 3", ...).
+      addAIPlayer(
+        selectionToModelSource(selection),
+        aiName.trim() === "" ? null : aiName.trim(),
+      );
     }
   };
 
   const externalSlots = props.players.filter((p) => p.ai === "External");
   const checkedSlots = externalSlots.filter((p) => !uncheckedSlots.has(p.id));
-  const requestedCount = Math.max(1, Math.min(Math.floor(agentCount) || 1, 8));
-  const inviteCount = Math.max(requestedCount, checkedSlots.length);
+  // Players to control is determined automatically from the checked slots;
+  // at least one slot is always controlled (a new one is reserved if none
+  // are checked).
+  const inviteCount = Math.max(checkedSlots.length, 1);
 
   const toggleSlot = (id: number, checked: boolean): void => {
     setUncheckedSlots((prev) => {
@@ -150,17 +159,19 @@ const AIControls = (props: IProps): JSX.Element => {
   };
 
   const copyAgentInvite = (): void => {
-    // Control the checked external slots; reserve additional slots with
-    // unique names when fewer are checked than requested, so one prompt can
-    // control several players.
+    // Control the checked external slots; reserve a new slot when none are
+    // checked. Reserved slots use the custom AI name when one is set.
     const names = checkedSlots.map((p) => p.name);
+    const customBase = aiName.trim();
+    const base = customBase === "" ? "External AI" : customBase;
     const taken = new Set(props.players.map((p) => p.name));
     let counter = 1;
-    while (names.length < requestedCount) {
-      let name = `External AI ${counter}`;
+    while (names.length < inviteCount) {
+      let name =
+        counter === 1 && customBase !== "" ? customBase : `${base} ${counter}`;
       while (taken.has(name)) {
         counter += 1;
-        name = `External AI ${counter}`;
+        name = `${base} ${counter}`;
       }
       taken.add(name);
       names.push(name);
@@ -285,6 +296,17 @@ const AIControls = (props: IProps): JSX.Element => {
             <option value="custom">Custom (upload a model)</option>
             <option value="external">External agent (websocket)</option>
           </select>
+        </label>
+        <label>
+          AI name (optional):{" "}
+          <input
+            type="text"
+            value={aiName}
+            maxLength={24}
+            placeholder="auto-generated"
+            onChange={(e) => setAiName(e.target.value)}
+            style={{ width: "12em" }}
+          />
         </label>
         <button
           className="normal"
@@ -447,17 +469,10 @@ const AIControls = (props: IProps): JSX.Element => {
             </p>
           )}
           <div>
-            <label>
-              Players to control:{" "}
-              <input
-                type="number"
-                min={1}
-                max={8}
-                value={agentCount}
-                onChange={(e) => setAgentCount(Number(e.target.value))}
-                style={{ width: "4em" }}
-              />
-            </label>
+            <small>
+              Players to control: {inviteCount} (set automatically from the
+              checked slots; a new slot is reserved when none are checked)
+            </small>
             {externalSlots.length > 0 && (
               <div>
                 {externalSlots.map((p) => (
@@ -477,9 +492,9 @@ const AIControls = (props: IProps): JSX.Element => {
                 ? "Copied!"
                 : inviteCount > 1
                   ? `Copy agent invite (controls ${inviteCount} players)`
-                  : externalSlots.length > 0
-                    ? "Copy agent invite"
-                    : "Copy agent invite (reserves a slot)"}
+                  : checkedSlots.length === 0
+                    ? "Copy agent invite (reserves a slot)"
+                    : "Copy agent invite"}
             </button>
           </div>
         </>

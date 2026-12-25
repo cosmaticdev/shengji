@@ -105,6 +105,11 @@ impl InteractiveGame {
                 self.state.set_chat_link(link.clone())?;
                 vec![]
             }
+            (Action::CheckIn, _) => {
+                info!(logger, "Player checked in");
+                self.state.propagated_mut().mark_checked_in(id)?;
+                vec![MessageVariant::CheckedIn { player: id }]
+            }
             (Action::StartGame, GameState::Initialize(ref mut state)) => {
                 let s: &'_ PropagatedState = state;
                 info!(logger, "Starting game"; s);
@@ -502,6 +507,7 @@ pub enum Action {
     TakeBackBid,
     EndGameEarly,
     StartNewGame,
+    CheckIn,
     Beep,
 }
 

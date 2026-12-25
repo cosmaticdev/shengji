@@ -52,6 +52,9 @@ pub enum MessageVariant {
     JoinedGame {
         player: PlayerID,
     },
+    CheckedIn {
+        player: PlayerID,
+    },
     AIPlayerAdded {
         player: PlayerID,
         model: shengji_mechanics::player::ModelSource,
@@ -234,6 +237,8 @@ impl MessageVariant {
                 format!("{points} points were buried and are attached to the last trick, with a multiplier of {multiplier}"),
             JoinedGame { player } =>
                 format!("{} has joined the game", player_name(*player)?),
+            CheckedIn { player } =>
+                format!("{} has checked in", player_name(*player)?),
             AIPlayerAdded { player, model } =>
                 format!("{} has joined as an AI player ({})", player_name(*player)?, model.description()),
             JoinedGameAgain { player, game_shadowing_policy: GameShadowingPolicy::SingleSessionOnly } =>

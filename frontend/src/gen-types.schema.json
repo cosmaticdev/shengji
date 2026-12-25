@@ -138,6 +138,7 @@
             "TakeBackBid",
             "EndGameEarly",
             "StartNewGame",
+            "CheckIn",
             "Beep"
           ]
         },
@@ -2050,6 +2051,21 @@
         },
         {
           "type": "object",
+          "required": ["player", "type"],
+          "properties": {
+            "player": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "type": {
+              "type": "string",
+              "enum": ["CheckedIn"]
+            }
+          }
+        },
+        {
+          "type": "object",
           "required": ["model", "player", "type"],
           "properties": {
             "model": {
@@ -3116,6 +3132,17 @@
         },
         "chat_link": {
           "type": ["string", "null"]
+        },
+        "checked_in": {
+          "description": "Players (or observers) whose websocket agent has checked in.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          },
+          "uniqueItems": true
         },
         "compound_formats": {
           "default": {

@@ -21,6 +21,7 @@ export type Action =
       | "TakeBackBid"
       | "EndGameEarly"
       | "StartNewGame"
+      | "CheckIn"
       | "Beep"
     )
   | {
@@ -402,6 +403,11 @@ export type MessageVariant =
   | {
       player: number;
       type: "JoinedGame";
+      [k: string]: unknown;
+    }
+  | {
+      player: number;
+      type: "CheckedIn";
       [k: string]: unknown;
     }
   | {
@@ -1013,6 +1019,10 @@ export interface PropagatedState {
   bid_takeback_policy?: BidTakebackPolicy & string;
   bomb_policy?: BombPolicy & string;
   chat_link?: string | null;
+  /**
+   * Players (or observers) whose websocket agent has checked in.
+   */
+  checked_in?: number[];
   compound_formats?: CompoundFormats;
   first_landlord_selection_policy?: FirstLandlordSelectionPolicy & string;
   friend_selection_policy?: FriendSelectionPolicy & string;

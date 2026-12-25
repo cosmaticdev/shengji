@@ -255,6 +255,10 @@ pub struct PropagatedState {
     #[slog(skip)]
     #[serde(default)]
     pub(crate) num_games_finished: usize,
+    /// Players (or observers) whose websocket agent has checked in.
+    #[slog(skip)]
+    #[serde(default)]
+    pub(crate) checked_in: HashSet<PlayerID>,
 
     pub(crate) game_mode: GameModeSettings,
     #[serde(default)]
@@ -404,6 +408,20 @@ impl PropagatedState {
 
         msgs.extend(self.num_players_changed()?);
         Ok((id, msgs))
+    }
+
+    /// Marks a player (or observer) as having checked in over the websocket.
+    /// Returns true if this is a new check-in.
+    pub fn mark_checked_in(&mut self, id: PlayerID) -> Result<bool, Error> {
+        if !self
+            .players
+            .iter()
+            .chain(self.observers.iter())
+            .any(|p| p.id == id)
+        {
+            bail!("player not found");
+        }
+        Ok(self.checked_in.insert(id))
     }
 
     /// Marks a player (or observer) as AI-controlled, or clears the marker.
