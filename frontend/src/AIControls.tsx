@@ -13,6 +13,7 @@ import {
   BenchmarkResult,
   BenchmarkWarnings,
 } from "./shengjiBot/benchmark";
+import { listModels, saveModel, StoredModelInfo } from "./modelStore";
 
 import type { JSX } from "react";
 
@@ -23,15 +24,8 @@ interface PresetModelInfo {
   weights: AiWeights;
 }
 
-interface UploadedModelInfo {
-  id: string;
-  name: string;
-}
-
 interface AiModelsResponse {
   presets: PresetModelInfo[];
-  uploaded: UploadedModelInfo[];
-  browser: UploadedModelInfo[];
 }
 
 interface IProps {
@@ -72,9 +66,8 @@ const AIControls = (props: IProps): JSX.Element => {
   const { state: appState } = React.useContext(AppStateContext);
   const [models, setModels] = React.useState<AiModelsResponse>({
     presets: [],
-    uploaded: [],
-    browser: [],
   });
+  const [localModels, setLocalModels] = React.useState<StoredModelInfo[]>([]);
   const [selection, setSelection] = React.useState<ModelSelection>("");
   const [uploadError, setUploadError] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState<boolean>(false);
@@ -105,6 +98,9 @@ const AIControls = (props: IProps): JSX.Element => {
         });
       })
       .catch((e) => console.error("failed to fetch AI models", e));
+    listModels()
+      .then(setLocalModels)
+      .catch((e) => console.error("failed to list local models", e));
   }, []);
 
   React.useEffect(() => {
@@ -181,26 +177,25 @@ const AIControls = (props: IProps): JSX.Element => {
         // Accept either a bare weights object or a preset-style file with a
         // "weights" field.
         const weights = parsed.weights !== undefined ? parsed.weights : parsed;
+        if (typeof weights !== "object" || weights === null) {
+          throw new Error("not a weights object");
+        }
         const name =
           typeof parsed.name === "string" && parsed.weights !== undefined
             ? parsed.name
             : file.name.replace(/\.json$/i, "");
-        fetch("/api/ai_weights", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, weights }),
-        })
-          .then((r) => {
-            if (!r.ok) {
-              return r.text().then((t) => {
-                throw new Error(t);
-              });
-            }
-            return r.json();
-          })
-          .then((resp: { id: string }) => {
+        // Saved only in this browser's IndexedDB; never sent to the server.
+        const encoded = new TextEncoder().encode(
+          JSON.stringify({ name, weights }),
+        );
+        const bytes = encoded.buffer.slice(
+          encoded.byteOffset,
+          encoded.byteOffset + encoded.byteLength,
+        ) as ArrayBuffer;
+        saveModel("uploaded", name, bytes)
+          .then((id) => {
             refreshModels();
-            setSelection(`uploaded:${resp.id}`);
+            setSelection(`uploaded:${id}`);
           })
           .catch((e) => setUploadError(`Upload failed: ${e.message}`));
       } catch (e) {
@@ -217,30 +212,27 @@ const AIControls = (props: IProps): JSX.Element => {
     const name = file.name.replace(/\.npz$/i, "");
     file
       .arrayBuffer()
-      .then((buf) => parseNpz(new Uint8Array(buf)))
-      .then((parsed) => {
+      .then((buf) =>
+        parseNpz(new Uint8Array(buf)).then((parsed) => ({ buf, parsed })),
+      )
+      .then(({ buf, parsed }) => {
         const model = modelFromNpz(parsed);
         // Benchmark on synthetic situations so the user sees response speed
         // and memory needs before adding the model to a lobby.
         const result = benchmarkModel(model);
         const warnings = benchmarkWarnings(result, model.meta.worlds);
+        // Saved only in this browser's IndexedDB; never sent to the server.
+        return saveModel("browser", name, buf).then((id) => ({
+          id,
+          model,
+          result,
+          warnings,
+        }));
+      })
+      .then(({ id, model, result, warnings }) => {
         setNpzInfo({ name, model, result, warnings });
-        return fetch(`/api/ai_npz?name=${encodeURIComponent(name)}`, {
-          method: "POST",
-          body: file,
-        });
-      })
-      .then((r) => {
-        if (!r.ok) {
-          return r.text().then((t) => {
-            throw new Error(t);
-          });
-        }
-        return r.json();
-      })
-      .then((resp: { id: string }) => {
         refreshModels();
-        setSelection(`browser:${resp.id}`);
+        setSelection(`browser:${id}`);
       })
       .catch((e) => setNpzError(`Model upload failed: ${(e as Error).message}`))
       .finally(() => setNpzBusy(false));
@@ -265,16 +257,20 @@ const AIControls = (props: IProps): JSX.Element => {
                 {p.name}
               </option>
             ))}
-            {models.uploaded.map((u) => (
-              <option value={`uploaded:${u.id}`} key={u.id}>
-                {u.name} (uploaded, runs in your browser)
-              </option>
-            ))}
-            {models.browser.map((b) => (
-              <option value={`browser:${b.id}`} key={b.id}>
-                {b.name} (browser network)
-              </option>
-            ))}
+            {localModels
+              .filter((m) => m.kind === "uploaded")
+              .map((u) => (
+                <option value={`uploaded:${u.id}`} key={u.id}>
+                  {u.name} (uploaded, saved in this browser)
+                </option>
+              ))}
+            {localModels
+              .filter((m) => m.kind === "browser")
+              .map((b) => (
+                <option value={`browser:${b.id}`} key={b.id}>
+                  {b.name} (network, saved in this browser)
+                </option>
+              ))}
             <option value="external">External agent (websocket)</option>
           </select>
         </label>
@@ -341,7 +337,8 @@ const AIControls = (props: IProps): JSX.Element => {
         )}
         <p>
           <small>
-            Uploaded weight models run in your browser, not on the server.
+            Uploaded files are saved only in this browser (IndexedDB) and run
+            locally; they are never sent to the server.
           </small>
         </p>
       </div>

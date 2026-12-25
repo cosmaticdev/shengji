@@ -13,7 +13,6 @@ import { parseNpz } from "./npz";
 import { modelFromNpz, ShengjiBotModel } from "./net";
 import { ShengjiBotRunner } from "./runner";
 
-const BASE = "http://127.0.0.1:3030";
 const WS_URL = "ws://127.0.0.1:3030/api";
 const RUN = process.env.SHENGJI_E2E === "1";
 
@@ -80,14 +79,10 @@ describeE2E("shengjiBot runner E2E", () => {
   jest.setTimeout(6 * 60 * 1000);
 
   it("plays a full game in a browser-model slot alongside preset AIs", async () => {
-    // Upload the level3 model.
+    // Load the level3 model locally. The slot id is opaque to the server:
+    // model files never leave the browser, so no upload happens here.
     const npz = fs.readFileSync(path.join(__dirname, "testdata", "level3.npz"));
-    const uploadResp = await fetch(`${BASE}/api/ai_npz?name=E2ELevel3`, {
-      method: "POST",
-      body: npz,
-    });
-    expect(uploadResp.status).toBe(200);
-    const upload = (await uploadResp.json()) as { id: string };
+    const localId = "e2e-local-level3";
     const model: ShengjiBotModel = modelFromNpz(await parseNpz(npz));
 
     const room = randomRoom();
@@ -101,7 +96,7 @@ describeE2E("shengjiBot runner E2E", () => {
       send(host.ws, { AddAIPlayer: { name: null, model: { Preset: preset } } });
     }
     send(host.ws, {
-      AddAIPlayer: { name: "E2EBot", model: { Browser: upload.id } },
+      AddAIPlayer: { name: "E2EBot", model: { Browser: localId } },
     });
     await sleep(500);
 
@@ -110,7 +105,7 @@ describeE2E("shengjiBot runner E2E", () => {
       (p: any) => p.name === "E2EBot",
     );
     expect(bot).toBeDefined();
-    expect(bot.ai).toEqual({ Browser: upload.id });
+    expect(bot.ai).toEqual({ Browser: localId });
 
     send(host.ws, "StartGame");
     await sleep(500);
@@ -147,6 +142,7 @@ describeE2E("shengjiBot runner E2E", () => {
       return n;
     };
     let botPlays = 0;
+    let sawPlay = false;
     while (Date.now() < deadline) {
       await sleep(400);
       const state = host.states[host.states.length - 1];
@@ -155,6 +151,7 @@ describeE2E("shengjiBot runner E2E", () => {
       phases.add(phase);
       botPlays += countBotPlays();
       if (phase === "Play") {
+        sawPlay = true;
         const play = state.Play;
         const hands = play.hands.hands;
         const allEmpty = Object.values(hands).every((h: any) => {
@@ -171,6 +168,12 @@ describeE2E("shengjiBot runner E2E", () => {
           gameFinished = true;
           break;
         }
+      } else if (phase === "Initialize" && sawPlay) {
+        // The game concluded and the server advanced to the next game's
+        // Initialize phase. The final all-empty Play state is not always
+        // broadcast, so treat the phase transition as game end.
+        gameFinished = true;
+        break;
       }
       console.log(
         `progress: phase=${phase} botPlays=${botPlays} states=${host.states.length}`,

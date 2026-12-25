@@ -6,6 +6,7 @@ import { parseNpz } from "./shengjiBot/npz";
 import { modelFromNpz } from "./shengjiBot/net";
 import { SlotRunner, SlotPolicy, shengjiBotPolicy } from "./shengjiBot/runner";
 import { aiWeightsPolicy } from "./shengjiBot/aiWeights";
+import { getModel } from "./modelStore";
 import { AiWeights } from "./gen-types";
 
 import type { JSX } from "react";
@@ -67,8 +68,9 @@ interface RunningSlot {
 }
 
 /**
- * Runs browser-model AI slots (Shengji-Bot .npz networks) in this tab. The
- * server only stores and serves model files; every decision happens here.
+ * Runs browser-model AI slots (Shengji-Bot .npz networks and uploaded
+ * weights) in this tab. Model files are stored only in this browser's
+ * IndexedDB, never on the server; every decision happens here.
  *
  * To avoid two humans in one room both driving the same slot, runners only
  * start when the local user is an observer or the first human player in turn
@@ -130,25 +132,26 @@ const AiRunnerManager = (): JSX.Element | null => {
       };
       runners.set(playerId, placeholder);
       setTick((t) => t + 1);
-      const loadPolicy: Promise<SlotPolicy> =
-        info.ref.kind === "browser"
-          ? fetch(`/api/ai_npz/${encodeURIComponent(info.ref.id)}`)
-              .then((r) => {
-                if (!r.ok) {
-                  throw new Error(`model fetch failed: ${r.status}`);
-                }
-                return r.arrayBuffer();
-              })
-              .then((buf) => parseNpz(new Uint8Array(buf)))
-              .then((parsed) => shengjiBotPolicy(modelFromNpz(parsed)))
-          : fetch(`/api/ai_weights/${encodeURIComponent(info.ref.id)}`)
-              .then((r) => {
-                if (!r.ok) {
-                  throw new Error(`weights fetch failed: ${r.status}`);
-                }
-                return r.json();
-              })
-              .then((m: { weights: AiWeights }) => aiWeightsPolicy(m.weights));
+      const loadPolicy: Promise<SlotPolicy> = getModel(info.ref.id).then(
+        (record) => {
+          if (record === null) {
+            throw new Error(
+              "model not found in this browser (models are stored per-browser in IndexedDB)",
+            );
+          }
+          if (info.ref.kind === "browser") {
+            return parseNpz(new Uint8Array(record.bytes)).then((parsed) =>
+              shengjiBotPolicy(modelFromNpz(parsed)),
+            );
+          }
+          const parsed = JSON.parse(new TextDecoder().decode(record.bytes));
+          const weights: AiWeights =
+            parsed !== null && typeof parsed === "object" && "weights" in parsed
+              ? (parsed as { weights: AiWeights }).weights
+              : (parsed as AiWeights);
+          return aiWeightsPolicy(weights);
+        },
+      );
       loadPolicy
         .then((policy) => {
           const existing = runners.get(playerId);
