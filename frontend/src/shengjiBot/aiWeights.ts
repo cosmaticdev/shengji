@@ -1,10 +1,8 @@
 /**
- * Browser port of the heuristic AI weights policy from core/src/ai.rs. Custom
- * uploaded weight models run with this policy in the host's browser; the
- * server never executes them.
- *
- * Legality is checked with the byte-exact rules.ts port (isLegalLead /
- * isLegalFollow) instead of the server's mechanics crate.
+ * Heuristic policy for custom uploaded weight files (AiWeights). It runs
+ * entirely in the host's browser; the server never executes it. Candidate
+ * generation is delegated to the byte-exact moves.ts port, so plays stay
+ * legal under every house's trick rules; this file only scores them.
  */
 
 import { AiWeights } from "../gen-types";
@@ -17,12 +15,8 @@ import {
   BIG_JOKER,
   TRUMP,
   cardPoints,
-  isLegalLead,
-  isLegalFollow,
-  Format,
-  emptyFormat,
-  formatFromPlay,
 } from "./rules";
+import { candidates } from "./moves";
 import { bidOptions } from "./agent";
 
 /** Total order over cards under a trump declaration (weakest first). */
@@ -106,212 +100,6 @@ function makeCandidate(cards: number[], T: Trump): Candidate {
   const points = cards.reduce((a, c) => a + cardPoints(c), 0);
   const trumpCards = cards.filter((c) => T.es[c] === TRUMP).length;
   return { cards, value, points, trumpCards, units: countUnits(cards, T) };
-}
-
-/** Enumerates bounded combinations of exactly k cards, lower cards first. */
-function cardCombos(cards: number[], k: number, cap: number): number[][] {
-  const out: number[][] = [];
-  const seen = new Set<string>();
-  const current: number[] = [];
-  const rec = (start: number, remaining: number): void => {
-    if (out.length >= cap) return;
-    if (remaining === 0) {
-      const key = current.join(",");
-      if (!seen.has(key)) {
-        seen.add(key);
-        out.push(current.slice());
-      }
-      return;
-    }
-    for (let i = start; i < cards.length; i++) {
-      if (cards.length - i < remaining) break;
-      current.push(cards[i]);
-      rec(i + 1, remaining - 1);
-      current.pop();
-      if (out.length >= cap) return;
-    }
-  };
-  rec(0, k);
-  return out;
-}
-
-/** Bounded lead candidates: singles, tuples, tractors, full-suit dumps. */
-function leadCandidates(
-  hand: number[],
-  T: Trump,
-  weights: Required<AiWeights>,
-  rand: () => number,
-): number[][] {
-  const out: number[][] = [];
-  const counts = new Map<number, number>();
-  for (const c of hand) {
-    counts.set(c, (counts.get(c) ?? 0) + 1);
-  }
-  const distinct = Array.from(counts.keys()).sort((a, b) =>
-    compareCards(T, a, b),
-  );
-
-  // Singles and repeated tuples.
-  for (const card of distinct) {
-    const count = counts.get(card)!;
-    out.push([card]);
-    for (let n = 2; n <= Math.min(count, 4); n++) {
-      out.push(Array(n).fill(card));
-    }
-  }
-
-  // Tractors: consecutive same-effective-suit cards each with count >= 2.
-  let i = 0;
-  while (i < distinct.length) {
-    if (counts.get(distinct[i])! < 2) {
-      i += 1;
-      continue;
-    }
-    let j = i;
-    while (
-      j + 1 < distinct.length &&
-      counts.get(distinct[j + 1])! >= 2 &&
-      T.es[distinct[j]] === T.es[distinct[j + 1]] &&
-      adjacentInTrumpOrder(distinct[j], distinct[j + 1])
-    ) {
-      j += 1;
-    }
-    const runLen = j - i + 1;
-    if (runLen >= 2) {
-      for (let start = i; start <= j; start++) {
-        for (let end = start + 1; end <= Math.min(j, start + 3); end++) {
-          const tractor: number[] = [];
-          for (let k = start; k <= end; k++) {
-            tractor.push(distinct[k], distinct[k]);
-          }
-          out.push(tractor);
-        }
-      }
-    }
-    i = j + 1;
-  }
-
-  // Full-suit dumps as throw attempts, gated by throw eagerness.
-  if (weights.throw_eagerness > 0 && rand() < weights.throw_eagerness) {
-    const bySuit = new Map<number, number[]>();
-    for (const c of hand) {
-      const es = T.es[c];
-      if (!bySuit.has(es)) bySuit.set(es, []);
-      bySuit.get(es)!.push(c);
-    }
-    for (const cards of Array.from(bySuit.values())) {
-      if (cards.length > 1) {
-        out.push(cards);
-      }
-    }
-  }
-  return out;
-}
-
-function enumerateCombos(
-  units: number[][],
-  start: number,
-  remaining: number,
-  current: number[],
-  out: number[][],
-  cap: number,
-): void {
-  if (out.length >= cap) return;
-  if (remaining === 0) {
-    out.push(current.slice());
-    return;
-  }
-  for (let idx = start; idx < units.length; idx++) {
-    const unit = units[idx];
-    if (unit.length > remaining) continue;
-    // Skip duplicate units (same cards) to avoid redundant candidates.
-    if (idx > start && units[idx - 1].join(",") === unit.join(",")) continue;
-    current.push(...unit);
-    enumerateCombos(units, idx + 1, remaining - unit.length, current, out, cap);
-    current.length -= unit.length;
-    if (out.length >= cap) return;
-  }
-}
-
-/** Bounded follow candidates: combinations of hand units matching the format. */
-function followCandidates(hand: number[], T: Trump, lead: Format): number[][] {
-  const target = lead.size;
-  if (target === 0) return [];
-  const requiredSuit = lead.suit;
-
-  const inSuit: number[] = [];
-  const offSuit: number[] = [];
-  for (const c of hand) {
-    if (T.es[c] === requiredSuit) inSuit.push(c);
-    else offSuit.push(c);
-  }
-  inSuit.sort((a, b) => compareCards(T, a, b));
-  offSuit.sort((a, b) => compareCards(T, a, b));
-
-  if (inSuit.length < target) {
-    // Must play all in-suit cards plus off-suit filler.
-    const needed = target - inSuit.length;
-    const out: number[][] = [];
-    for (const filler of cardCombos(offSuit, needed, 500)) {
-      out.push([...inSuit, ...filler]);
-    }
-    return out;
-  }
-
-  const pool = inSuit;
-  const poolCounts = new Map<number, number>();
-  for (const c of pool) {
-    poolCounts.set(c, (poolCounts.get(c) ?? 0) + 1);
-  }
-  const distinct = Array.from(poolCounts.keys()).sort((a, b) =>
-    compareCards(T, a, b),
-  );
-
-  const units: number[][] = [];
-  for (const card of distinct) {
-    const count = poolCounts.get(card)!;
-    units.push([card]);
-    for (let n = 2; n <= Math.min(count, target); n++) {
-      units.push(Array(n).fill(card));
-    }
-  }
-  // Tractors within the pool.
-  let i = 0;
-  while (i < distinct.length) {
-    if (poolCounts.get(distinct[i])! < 2) {
-      i += 1;
-      continue;
-    }
-    let j = i;
-    while (
-      j + 1 < distinct.length &&
-      poolCounts.get(distinct[j + 1])! >= 2 &&
-      T.es[distinct[j]] === T.es[distinct[j + 1]] &&
-      adjacentInTrumpOrder(distinct[j], distinct[j + 1])
-    ) {
-      j += 1;
-    }
-    if (j > i) {
-      for (let start = i; start <= j; start++) {
-        for (let end = start + 1; end <= Math.min(j, start + 2); end++) {
-          const tractor: number[] = [];
-          for (let k = start; k <= end; k++) {
-            tractor.push(distinct[k], distinct[k]);
-          }
-          if (tractor.length <= target) {
-            units.push(tractor);
-          }
-        }
-      }
-    }
-    i = j + 1;
-  }
-
-  const MAX_CANDIDATES = 400;
-  const out: number[][] = [];
-  units.sort((a, b) => a.length - b.length || compareCards(T, a[0], b[0]));
-  enumerateCombos(units, 0, target, [], out, MAX_CANDIDATES);
-  return out;
 }
 
 function scoreCandidate(
@@ -406,6 +194,12 @@ function buryScore(card: number, T: Trump): number {
  * Creates a heuristic policy from uploaded AiWeights. `rand` defaults to
  * Math.random; inject a seeded PRNG for deterministic tests.
  */
+/**
+ * Move-generation tier for the heuristic: full public information (all played
+ * cards, inferred voids, the burier's kitty), like a human player has.
+ */
+const AI_WEIGHTS_TIER = 4;
+
 const DEFAULT_WEIGHTS: Required<AiWeights> = {
   randomness: 0.05,
   bid_threshold: 0.5,
@@ -423,70 +217,16 @@ export function aiWeightsPolicy(
 ): SlotPolicy {
   // Uploaded files may omit fields; fill them with defaults.
   const weights: Required<AiWeights> = { ...DEFAULT_WEIGHTS, ...rawWeights };
+  // Candidate generation is delegated to the byte-exact moves.ts port so the
+  // heuristic stays legal under every house's trick rules (bombs, rainbows,
+  // protect policies). Tier 4 matches the public information a human player
+  // has: all played cards and inferred voids, plus the burier's kitty knowledge.
   const chooseCards = (R: RoundView, seat: number): number[] | null => {
     const T = R.T;
-    const hand: number[] = [];
-    for (let c = 0; c < NCARD; c++) {
-      for (let k = 0; k < R.hand[seat][c]; k++) {
-        hand.push(c);
-      }
-    }
-    if (hand.length === 0) return null;
-
     const following = R.played > 0;
-    const lead: Format = emptyFormat();
-    if (following) {
-      formatFromPlay(T, R.plays[R.leader], lead);
-    }
-    const rawCandidates = following
-      ? followCandidates(hand, T, lead)
-      : leadCandidates(hand, T, weights, rand);
-
-    const legal: Candidate[] = [];
-    for (const cards of rawCandidates) {
-      if (cards.length === 0 || cards.length > hand.length) continue;
-      const ok = following
-        ? isLegalFollow(T, R.hand[seat], lead, cards)
-        : isLegalLead(T, R.hand[seat], cards);
-      if (ok) {
-        legal.push(makeCandidate(cards, T));
-      }
-    }
-
-    if (legal.length === 0) {
-      // Emergency fallback: every single, then every pair, then bounded
-      // combinations of the format size.
-      const distinct = Array.from(new Set(hand)).sort((a, b) =>
-        compareCards(T, a, b),
-      );
-      for (const card of distinct) {
-        const ok = following
-          ? isLegalFollow(T, R.hand[seat], lead, [card])
-          : isLegalLead(T, R.hand[seat], [card]);
-        if (ok) legal.push(makeCandidate([card], T));
-      }
-      if (legal.length === 0) {
-        for (const card of distinct) {
-          if (R.hand[seat][card] >= 2) {
-            const pair = [card, card];
-            const ok = following
-              ? isLegalFollow(T, R.hand[seat], lead, pair)
-              : isLegalLead(T, R.hand[seat], pair);
-            if (ok) legal.push(makeCandidate(pair, T));
-          }
-        }
-      }
-      if (legal.length === 0 && following) {
-        const sortedHand = hand.slice().sort((a, b) => compareCards(T, a, b));
-        for (const combo of cardCombos(sortedHand, lead.size, 5000)) {
-          if (isLegalFollow(T, R.hand[seat], lead, combo)) {
-            legal.push(makeCandidate(combo, T));
-            if (legal.length >= 50) break;
-          }
-        }
-      }
-    }
-
+    const legal = candidates(R, seat, AI_WEIGHTS_TIER).map((cards) =>
+      makeCandidate(cards, T),
+    );
     if (legal.length === 0) return null;
     if (rand() < weights.randomness) {
       return legal[Math.floor(rand() * legal.length)].cards;

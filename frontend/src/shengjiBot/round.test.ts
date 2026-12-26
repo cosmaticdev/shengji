@@ -193,7 +193,29 @@ describe("format-5 foundation fields", () => {
     expect(R.team.length).toBe(MAXN);
     expect(R.hn.length).toBe(MAXN);
     expect(R.pts.length).toBe(MAXN);
+    expect(R.fines.length).toBe(MAXN);
+    expect(R.fines.every((f) => f === 0)).toBe(true);
     expect(R.T.P).toEqual(defaultPolicy());
+  });
+
+  it("attackPoints nets fines like game.pyx's attack_points", () => {
+    // Attackers (team 0) contribute pts - fines; defenders (team 1) contribute
+    // their fines to the attackers. Seats with no team yet contribute nothing.
+    const R = roundFromFlatState({
+      ...flat,
+      teams: ["attack", "defend", "attack", null],
+      points: [30, 40, 10, 5],
+      fines: [10, 20, 0, 0],
+    });
+    expect(R.fines.slice(0, 4)).toEqual([10, 20, 0, 0]);
+    expect(attackPoints(R)).toBe(30 - 10 + 20 + (10 - 0));
+    // No fines: plain point sum over the attacking team.
+    const R2 = roundFromFlatState({
+      ...flat,
+      teams: ["attack", "defend", "attack", null],
+      points: [30, 40, 10, 5],
+    });
+    expect(attackPoints(R2)).toBe(40);
   });
 
   it("roundFromFlatState fills safe defaults for the new fields", () => {

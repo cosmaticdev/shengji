@@ -111,6 +111,8 @@ export interface RoundView {
   fskip: number[];
   fseat: number[];
   pts: number[];
+  /** Throw-penalty fines assessed against each seat (game.pyx's R.fines). */
+  fines: number[];
   leader: number;
   played: number;
   winner: number;
@@ -288,6 +290,7 @@ export function emptyRoundView(): RoundView {
     fskip: [],
     fseat: [],
     pts: new Array(MAXN).fill(0),
+    fines: new Array(MAXN).fill(0),
     leader: 0,
     played: 0,
     winner: 0,
@@ -613,11 +616,14 @@ export function othersVoid(
   return true;
 }
 
-/** Sum of points captured by the attacking team. */
+/** Sum of points captured by the attacking team, net of fines (game.pyx's
+ * attack_points: attackers contribute pts - fines, defenders contribute
+ * their fines to the attackers). */
 export function attackPoints(R: RoundView): number {
   let t = 0;
   for (let i = 0; i < R.n; i++) {
-    if (R.team[i] === 0) t += R.pts[i];
+    if (R.team[i] === 0) t += R.pts[i] - R.fines[i];
+    else if (R.team[i] === 1) t += R.fines[i];
   }
   return t;
 }
@@ -638,6 +644,8 @@ export interface FlatState {
   kitty_size: number;
   teams: ("defend" | "attack" | null)[];
   points: number[];
+  /** Per-seat throw-penalty fines; defaults to zero. */
+  fines?: number[];
   hands: number[][];
   kitty: number[];
   trick: [number, number[]][];
@@ -731,6 +739,7 @@ export function roundFromFlatState(flat: FlatState): RoundView {
     const t = flat.teams[s];
     R.team[s] = t === "defend" ? 1 : t === "attack" ? 0 : -1;
     R.pts[s] = flat.points[s] ?? 0;
+    R.fines[s] = flat.fines?.[s] ?? 0;
   }
   for (const c of flat.kitty) R.kitty[c] += 1;
   if (flat.calls) {

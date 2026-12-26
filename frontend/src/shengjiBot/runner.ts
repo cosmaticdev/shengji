@@ -117,6 +117,7 @@ interface PlayState {
   propagated: Propagated;
   hands: { hands: Record<string, Record<string, number>>; trump: unknown };
   points: Record<string, string[]>;
+  penalties: Record<string, number>;
   kitty: string[];
   landlord: number;
   landlords_team: number[];
@@ -721,6 +722,8 @@ export class SlotRunner {
         if (c >= 0) pts += cardPoints(c);
       }
       R.pts[s] = pts;
+      // Throw-penalty fines, assessed by the server per player.
+      R.fines[s] = state.penalties[String(id)] ?? 0;
     }
     // Cumulative trackers for plays seen since the last state.
     this.applyNewPlays(R, state, firstPlayView);

@@ -34,37 +34,15 @@ const WEIGHTS = {
 
 /**
  * The heuristic policy must stay legal on the NEW engine's format-5 positions
- * (testdata/format5_engine.json).
- *
- * Legality is asserted on the houses whose trick rules are the defaults the
- * heuristic was written for. aiWeights.ts is outside the format-5 port: its own
- * candidate generator does not cover every format-5 rule (bombs, rainbows,
- * protect policies), and when it finds nothing legal its fallback returns the
- * lowest single card without checking legality, so on those houses it can
- * return an illegal play. That is a limitation of the heuristic, not of the
- * ported rules: moves5.test.ts reproduces the engine's own candidate lists
- * exactly on the same positions. Every position is still checked for a
- * non-empty play drawn from the seat's hand.
+ * (testdata/format5_engine.json). Its candidate generation is the byte-exact
+ * moves.ts port (moves5.test.ts reproduces the engine's own candidate lists
+ * on these same positions), so every play it returns must be legal under the
+ * house's own trick rules, including bombs, rainbows and protect policies.
  */
 describe("aiWeights policy", () => {
   const positions = loadEngine5();
 
-  /** Whether the house's trick rules are the defaults aiWeights targets. */
-  const isDefaultPolicy = (
-    R: ReturnType<typeof roundFromFlatState>,
-  ): boolean => {
-    const P = R.T.P;
-    return (
-      P.protect === 0 &&
-      P.throw_win === 0 &&
-      P.width === 0 &&
-      P.length === 0 &&
-      P.bombs === 0 &&
-      P.rainbow === 0
-    );
-  };
-
-  it("always returns a legal play on every default-rules engine position", () => {
+  it("always returns a legal play on every engine position", () => {
     const policy = aiWeightsPolicy(WEIGHTS, mulberry32(42));
     let checked = 0;
     let legal = 0;
@@ -80,7 +58,6 @@ describe("aiWeights policy", () => {
         hand[c] -= 1;
       }
       checked += 1;
-      if (!isDefaultPolicy(R)) continue;
       // And the play must be legal under the house's own trick rules.
       if (R.played === 0) {
         expect(isLegalLead(R.T, R.hand[seat], cards)).toBe(true);
@@ -92,11 +69,10 @@ describe("aiWeights policy", () => {
       legal += 1;
     }
     console.log(
-      `aiWeights: ${checked} positions produced plays from hand, ` +
-        `${legal} of them on default trick rules, all legal`,
+      `aiWeights: ${checked} positions produced plays from hand, all legal`,
     );
     expect(checked).toBeGreaterThan(50);
-    expect(legal).toBeGreaterThan(50);
+    expect(legal).toBe(checked);
   }, 300000);
 
   it("bids only legal options and buries own cards", () => {
