@@ -1,126 +1,98 @@
 /**
- * Shared helpers for validating the shengjiBot ports against the Cython
- * engine's ground-truth fixtures in testdata/.
+ * Shared helpers for validating the shengjiBot ports against the NEW (format-5)
+ * Cython engine's ground-truth fixtures in testdata/.
+ *
+ * format5_engine.json (gen_engine5_gt.py) holds play-phase positions across
+ * house rules; each carries a flat state that roundFromFlatState rebuilds, plus
+ * the candidate list and the state/play feature vectors at every tier.
+ * format5_rules.json (gen_rules5_gt.py) holds Rules API cases.
  */
 
 import * as fs from "fs";
 import * as path from "path";
 
-import { FlatState } from "./round";
+import { HouseRules } from "./house";
+import { FlatState, RoundView, roundFromFlatState } from "./round";
 
-export interface GTTier {
-  state_features_seat?: number;
+export interface Engine5Tier {
+  state_features_seat: number;
   state_features: number[];
   candidates: number[][];
-  n_candidates?: number;
-  play_features_candidate_count?: number;
   play_features: number[][];
 }
 
-export interface GTPosition {
+export interface Engine5Position {
   id: string;
-  phase: string;
-  turn: number;
+  flat: FlatState;
+  tiers: Record<string, Engine5Tier>;
+}
+
+/** One _make_deck case from format5_deck.json (gen_deck5_gt.py). */
+export interface Engine5DeckCase {
+  id: string;
+  house: HouseRules;
   players: number;
   decks: number;
-  rank: number;
+  ranks: number[];
   landlord: number;
   finding_friends: boolean;
-  trump_suit: number | null;
-  top_bid: [number, number, number] | null;
-  kitty_size: number;
-  teams: ("defend" | "attack" | null)[];
-  points: number[];
-  hands: number[][];
-  kitty: number[];
-  trick: [number, number[]][];
-  trick_winner: number;
-  calls?: [number, number, number | null][];
-  history?: [number, number[]][];
-  tiers: Record<string, GTTier>;
+  copies?: number[];
+  ncards?: number;
+  total?: number;
+  ksize?: number;
+  error?: string;
+  /** Which engine check rejected it: read_house's own, or _make_deck's. */
+  stage?: "read_house" | "make_deck";
 }
 
-export interface GTFollow {
-  position_id: string;
-  step: number;
-  trick: [number, number[]][];
-  turn: number;
-  trick_winner: number;
-  history: [number, number[]][];
-  hands: number[][];
-  kitty: number[];
-  points: number[];
-  teams: ("defend" | "attack" | null)[];
-  tiers: Record<string, GTTier>;
-}
-
-export function loadGroundTruth(): {
-  positions: GTPosition[];
-  follow: GTFollow[];
-} {
+function readJson<T>(name: string): T {
   const dir = path.join(__dirname, "testdata");
-  const gt = JSON.parse(
-    fs.readFileSync(path.join(dir, "ground_truth.json"), "utf-8"),
-  ) as { play_positions: GTPosition[]; midgame_positions: GTPosition[] };
-  const follow = JSON.parse(
-    fs.readFileSync(path.join(dir, "follow_ground_truth.json"), "utf-8"),
-  ) as GTFollow[];
-  return {
-    positions: [...gt.play_positions, ...gt.midgame_positions],
-    follow,
-  };
+  return JSON.parse(fs.readFileSync(path.join(dir, name), "utf-8")) as T;
 }
 
-/** Maps a ground-truth position to the flat state roundFromFlatState expects. */
-export function flatFromPosition(pos: GTPosition): FlatState {
-  return {
-    phase: pos.phase as FlatState["phase"],
-    turn: pos.turn,
-    players: pos.players,
-    decks: pos.decks,
-    rank: pos.rank,
-    landlord: pos.landlord,
-    finding_friends: pos.finding_friends,
-    trump_suit: pos.trump_suit,
-    top_bid: pos.top_bid,
-    kitty_size: pos.kitty_size,
-    teams: pos.teams,
-    points: pos.points,
-    hands: pos.hands,
-    kitty: pos.kitty,
-    trick: pos.trick,
-    trick_winner: pos.trick_winner,
-    calls: pos.calls,
-    history: pos.history ?? [],
-  };
+/** Loads the format-5 engine positions (play phase, across house rules). */
+export function loadEngine5(): Engine5Position[] {
+  const doc = readJson<{
+    positions: {
+      id: string;
+      flat: FlatState;
+      tiers: Record<string, Engine5Tier>;
+    }[];
+  }>("format5_engine.json");
+  return doc.positions.map((p) => ({
+    id: p.id,
+    flat: p.flat,
+    tiers: p.tiers,
+  }));
 }
 
-/**
- * Maps a mid-trick follow situation to a flat state. The follow entry's
- * history includes the current trick's plays (they are the tail), so they are
- * split off; decks/rank/suit/landlord/friends come from the linked position.
- */
-export function flatFromFollow(entry: GTFollow, linked: GTPosition): FlatState {
-  const trickLen = entry.trick.length;
-  const history = entry.history.slice(0, entry.history.length - trickLen);
-  return {
-    phase: "play",
-    turn: entry.turn,
-    players: entry.hands.length,
-    decks: linked.decks,
-    rank: linked.rank,
-    landlord: linked.landlord,
-    finding_friends: linked.finding_friends,
-    trump_suit: linked.trump_suit,
-    top_bid: linked.top_bid,
-    kitty_size: entry.kitty.length,
-    teams: entry.teams,
-    points: entry.points,
-    hands: entry.hands,
-    kitty: entry.kitty,
-    trick: entry.trick,
-    trick_winner: entry.trick_winner,
-    calls: linked.calls,
-    history,
-  };
+/** Loads the _make_deck ground truth (gen_deck5_gt.py). */
+export function loadDeck5(): Engine5DeckCase[] {
+  return readJson<{ cases: Engine5DeckCase[] }>("format5_deck.json").cases;
+}
+
+/** Builds the RoundView for a format-5 position. */
+export function roundFromPosition(pos: Engine5Position): RoundView {
+  return roundFromFlatState(pos.flat);
+}
+
+/** First index where two byte vectors differ, or null when identical. */
+export function firstDiff(
+  actual: Uint8Array,
+  expected: number[],
+): { index: number; expected: number; actual: number } | null {
+  const n = Math.min(actual.length, expected.length);
+  for (let i = 0; i < n; i++) {
+    if (actual[i] !== expected[i]) {
+      return { index: i, expected: expected[i], actual: actual[i] };
+    }
+  }
+  if (actual.length !== expected.length) {
+    return {
+      index: n,
+      expected: n < expected.length ? expected[n] : -1,
+      actual: n < actual.length ? actual[n] : -1,
+    };
+  }
+  return null;
 }

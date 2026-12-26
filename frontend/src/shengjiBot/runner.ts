@@ -1,16 +1,14 @@
 /**
  * Browser runner for Shengji-Bot models: takes over an AI slot over the game
  * websocket and plays it live, entirely in the host's browser. The server
- * only stores and serves the model file; every decision happens here.
- *
- * The runner mirrors the phase flow of the server's own AI driver
- * (core/src/ai.rs) so it interoperates with preset AIs and external agents.
+ * only stores the slot's model id; every decision happens here. External
+ * slots are driven by their own agents over the same websocket.
  * One RoundView persists across the whole game; each state updates the
  * authoritative fields in place while the cumulative card-memory trackers
  * (seen, by, known, voids, nopair) are applied incrementally.
  */
 
-import { ShengjiBotModel } from "./net";
+import { ShengjiBotModel, padModelToCurrent } from "./net";
 import {
   RoundView,
   emptyRoundView,
@@ -21,6 +19,7 @@ import {
   rankStringToInt,
   computeTrick,
   applyPlayTrackers,
+  computeDeck,
 } from "./round";
 import {
   Format,
@@ -29,7 +28,14 @@ import {
   Trump,
   cardPoints,
   NCARD,
+  MAXN,
 } from "./rules";
+import {
+  HouseSettings,
+  computeScale,
+  houseFromSettings,
+  policyFromHouse,
+} from "./house";
 import {
   choosePlay,
   chooseBid,
@@ -109,6 +115,7 @@ interface PlayState {
   propagated: Propagated;
   hands: { hands: Record<string, Record<string, number>>; trump: unknown };
   points: Record<string, string[]>;
+  penalties: Record<string, number>;
   kitty: string[];
   landlord: number;
   landlords_team: number[];
@@ -139,12 +146,20 @@ export interface SlotPolicy {
   ): { card: number; skip: number }[];
 }
 
-/** Policy backed by a Shengji-Bot value network. */
+/**
+ * Policy backed by a Shengji-Bot value network. The model is padded to the
+ * current feature format here (model.py's add_inputs, net.ts's
+ * padModelToCurrent) so every caller — built-in levels, uploaded npz files and
+ * tests — runs it together with the format-5 encoders, exactly as the
+ * reference engine does when it loads an older file. modelFromNpz deliberately
+ * does not pad, so load-time tests see the file as written.
+ */
 export function shengjiBotPolicy(model: ShengjiBotModel): SlotPolicy {
+  const padded = padModelToCurrent(model);
   return {
-    choosePlay: (R, seat) => choosePlay(R, model, seat),
-    chooseBid: (R, seat) => chooseBid(R, model, seat),
-    chooseBury: (R) => chooseBury(R, model),
+    choosePlay: (R, seat) => choosePlay(R, padded, seat),
+    chooseBid: (R, seat) => chooseBid(R, padded, seat),
+    chooseBury: (R) => chooseBury(R, padded),
     chooseFriends: (R, remaining) => {
       const out: { card: number; skip: number }[] = [];
       // Work on a scratch copy so each choice sees the previous calls.
@@ -155,7 +170,7 @@ export function shengjiBotPolicy(model: ShengjiBotModel): SlotPolicy {
         fseat: R.fseat.slice(),
       };
       for (let i = 0; i < remaining; i++) {
-        const choice = chooseCall(scratch, model);
+        const choice = chooseCall(scratch, padded);
         out.push(choice);
         scratch.fcard.push(choice.card);
         scratch.fskip.push(choice.skip);
@@ -219,6 +234,12 @@ export class SlotRunner {
   private players: ServerPlayer[] = [];
   private view: RoundView = emptyRoundView();
   private viewStarted = false;
+  /**
+   * Whether this round's landlord is decided by bidding (game.pyx's
+   * open_seat, latched at round_init and never cleared within the round).
+   * False when joining mid-round, where the round's start was not seen.
+   */
+  private openingRound = false;
   private prevPlayed: PlayedCards[] = [];
   private prevBidCount = 0;
   private lastActionAt = 0;
@@ -369,7 +390,59 @@ export class SlotRunner {
     R.n = propagated.players.length;
     R.d = numDecks;
     R.ncards = NCARD * numDecks;
+    this.syncHouse(R, propagated, numDecks);
     return R;
+  }
+
+  /**
+   * Populates the format-5 foundation fields from the server's propagated
+   * settings: the house rules, the scale they imply, the decks they deal and
+   * each seat's rank. Called on every state, so a settings change mid-game is
+   * picked up. The deck is rebuilt again by the phase handlers once they have
+   * read the landlord, because _make_deck's kitty evening depends on it.
+   */
+  private syncHouse(
+    R: RoundView,
+    propagated: Propagated,
+    numDecks: number,
+  ): void {
+    const settings = propagated as unknown as HouseSettings;
+    R.H = houseFromSettings(settings, numDecks);
+    R.S = computeScale(R.H, numDecks);
+    // The online game lets a bid be repeated endlessly (game.pyx sets loose).
+    R.loose = true;
+    for (let s = 0; s < R.n && s < MAXN; s++) {
+      R.ranks[s] = this.seatRank(propagated.players[s]?.level, R.rank);
+    }
+    this.syncDeck(R);
+  }
+
+  /** A seat's rank from its level string, falling back to the round's rank. */
+  private seatRank(level: unknown, fallback: number): number {
+    if (typeof level !== "string") return fallback;
+    try {
+      return rankStringToInt(level);
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** Rebuilds copies/ncards/total from the house, as game.pyx's _make_deck. */
+  private syncDeck(R: RoundView): void {
+    const shape = computeDeck(R.H, R.d, R.n, R.ranks, R.landlord);
+    if (!shape) {
+      // The house does not fit this table; fall back to full decks rather than
+      // leave stale counts in the view the encoders read.
+      R.copies.fill(R.d);
+      R.ncards = NCARD * R.d;
+      let total = 0;
+      for (let c = 0; c < NCARD; c++) total += R.copies[c] * cardPoints(c);
+      R.total = total;
+      return;
+    }
+    R.copies = shape.copies;
+    R.ncards = shape.ncards;
+    R.total = shape.total;
   }
 
   private onInitialize(propagated: Propagated): void {
@@ -378,6 +451,7 @@ export class SlotRunner {
     this.fallbackRetries = 0;
     // A new game: reset all cumulative memory.
     this.viewStarted = false;
+    this.openingRound = false;
     this.prevPlayed = [];
     this.prevBidCount = 0;
   }
@@ -416,6 +490,7 @@ export class SlotRunner {
   private onDraw(state: DrawState): void {
     this.syncPlayers(state.propagated);
     if (this.myId === null || this.mySeat < 0) return;
+    const roundStart = !this.viewStarted;
     const R = this.ensureView(
       state.propagated,
       state.num_decks,
@@ -424,15 +499,23 @@ export class SlotRunner {
     R.phase = "draw";
     const level = state.level ?? this.players[this.mySeat]?.level ?? "2";
     R.rank = rankStringToInt(level);
-    R.T = new Trump(R.rank, -1);
+    R.T = new Trump(R.rank, -1, policyFromHouse(R.H));
     R.ksize = state.kitty.length;
-    R.drawn = R.ncards - R.ksize - state.deck.length;
     R.turn = state.position; // index into players
     R.landlord =
       state.propagated.landlord === null
         ? -1
         : this.players.findIndex((p) => p.id === state.propagated.landlord);
-    R.openSeat = R.landlord < 0;
+    // open_seat is a round-level constant in the engine: true when the round
+    // started with the landlord undecided (bidding decides), and it stays
+    // true after the bid settles. Latch it at the round's first draw state.
+    if (roundStart) {
+      this.openingRound = R.landlord < 0;
+    }
+    R.openSeat = this.openingRound;
+    // The landlord is known now, so the deck can be rebuilt with it.
+    this.syncDeck(R);
+    R.drawn = R.ncards - R.ksize - state.deck.length;
     this.updateHands(R, state.hands.hands);
     this.applyBids(R, state.bids);
 
@@ -499,6 +582,19 @@ export class SlotRunner {
       }
     }
     this.prevBidCount = bids.length;
+    // Each seat's last bid (game.pyx's bade/bade_n), rebuilt from the full
+    // list so a takeback cannot leave stale entries; passes record nothing.
+    R.bade.fill(-1);
+    R.badeN.fill(0);
+    for (let i = 0; i < bids.length; i++) {
+      const b = bids[i];
+      const seat = this.players.findIndex((p) => p.id === b.id);
+      const card = cardCharToId(b.card);
+      if (seat >= 0 && card >= 0 && b.count > 0) {
+        R.bade[seat] = card;
+        R.badeN[seat] = b.count;
+      }
+    }
     if (bids.length > 0) {
       const top = bids[bids.length - 1];
       R.bid = {
@@ -521,16 +617,20 @@ export class SlotRunner {
     );
     const { rank, suit } = parseTrump(state.trump);
     R.rank = rank;
-    R.T = new Trump(rank, suit);
+    R.T = new Trump(rank, suit, policyFromHouse(R.H));
     R.landlord = this.players.findIndex((p) => p.id === state.landlord);
-    R.openSeat = false;
+    R.openSeat = this.openingRound;
     R.ksize = state.kitty_size;
     const mode = gameModeInfo(state.game_mode);
     R.phase = state.finalized ? (mode.ff ? "call" : "play") : "bury";
     const exchangerSeat = this.players.findIndex(
       (p) => p.id === state.exchanger,
     );
+    // Whoever holds the kitty buries it; after a theft that is not the landlord.
+    if (exchangerSeat >= 0) R.burier = exchangerSeat;
+    else if (R.burier < 0) R.burier = R.landlord;
     R.turn = state.finalized ? R.landlord : exchangerSeat;
+    this.syncDeck(R);
     R.drawn = R.ncards - R.ksize;
     this.updateHands(R, state.hands.hands);
     // The kitty is visible to the landlord; others see redactions.
@@ -605,10 +705,15 @@ export class SlotRunner {
     const { rank, suit } = parseTrump(state.trump);
     R.phase = "play";
     R.rank = rank;
-    R.T = new Trump(rank, suit);
+    R.T = new Trump(rank, suit, policyFromHouse(R.H));
     R.landlord = this.players.findIndex((p) => p.id === state.landlord);
+    R.openSeat = this.openingRound;
+    // The play state does not name the burier; keep the one the exchange phase
+    // recorded, and fall back to the landlord when joining mid-game.
+    if (R.burier < 0) R.burier = R.landlord;
     R.ksize = state.kitty.length;
     R.buried = state.kitty.length;
+    this.syncDeck(R);
     R.drawn = R.ncards - R.ksize;
     this.updateHands(R, state.hands.hands);
     // Kitty (landlord only).
@@ -650,6 +755,8 @@ export class SlotRunner {
         if (c >= 0) pts += cardPoints(c);
       }
       R.pts[s] = pts;
+      // Throw-penalty fines, assessed by the server per player.
+      R.fines[s] = state.penalties[String(id)] ?? 0;
     }
     // Cumulative trackers for plays seen since the last state.
     this.applyNewPlays(R, state, firstPlayView);
@@ -680,13 +787,18 @@ export class SlotRunner {
     // Act.
     if (state.trick.player_queue.length > 0) {
       if (state.trick.player_queue[0] === this.myId) {
+        // A finished game keeps a stale queue, and a seat with no cards has
+        // no legal play; policies may also return nothing for such a seat.
+        // Guessing here would throw inside the websocket handler and silently
+        // stop the runner, so stand down instead.
+        if (R.hn[this.mySeat] === 0) return;
         const cards = this.policy.choosePlay(R, this.mySeat);
+        if (!cards || cards.length === 0) return;
         this.sendAction({ PlayCards: cards.map(cardIdToChar) }, "play");
       }
       return;
     }
-    // Trick complete: the first browser-run AI slot in player order ends it
-    // (preset slots are ended by the server's own driver).
+    // Trick complete: the first browser-run AI slot in player order ends it.
     if (this.isFirstBrowserAiSlot()) {
       this.sendActionSlow("EndTrick");
     }
@@ -795,16 +907,12 @@ export class SlotRunner {
 
   /**
    * Whether this runner's slot is the first browser-run AI slot in player
-   * order (preset slots are ended by the server's own driver; external slots
-   * by their own agents).
+   * order (external slots are ended by their own agents).
    */
   private isFirstBrowserAiSlot(): boolean {
     for (const p of this.players) {
       if (!p.ai) continue;
       const ai = p.ai as Record<string, unknown> | string;
-      if (typeof ai === "object" && ai !== null && "Preset" in (ai as object)) {
-        return false; // the server driver ends tricks for preset slots
-      }
       if (
         typeof ai === "object" &&
         ai !== null &&
@@ -812,7 +920,8 @@ export class SlotRunner {
       ) {
         return p.id === this.myId;
       }
-      // External slot: its own agent is responsible; keep looking.
+      // Any other slot (an external agent, or a legacy preset from an old
+      // state dump): not this runner's responsibility; keep looking.
     }
     return false;
   }

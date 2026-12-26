@@ -49,7 +49,7 @@ module.exports = {
     minimizer: [
       (compiler) => () => {
         new TerserJsPlugin({ terserOptions: { sourceMap: true } }).apply(
-          compiler
+          compiler,
         );
       },
       new CssMinimizerPlugin({}),
@@ -86,6 +86,10 @@ module.exports = {
         {
           from: "static/434472_dersuperanton_taking-card.mp3",
           to: "434472_dersuperanton_taking-card.mp3",
+        },
+        {
+          from: "static/models",
+          to: "models",
         },
       ],
     }),

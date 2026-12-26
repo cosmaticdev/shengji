@@ -1,6 +1,9 @@
 /**
- * End-to-end test: a ShengjiBotRunner takes over a Browser-model slot on a
- * live local server and plays a full game alongside server-run preset AIs.
+ * End-to-end test: browser-model AI slots on a live local server, driven by
+ * node SlotRunners loading the built-in level models from static/models (the
+ * same files the site fetches). The test host acts as the room's browser:
+ * it fills the lobby with AI players and runs one runner per slot, exactly
+ * like AiRunnerManager does in the site.
  *
  * Skipped unless SHENGJI_E2E=1 is set and a server is listening on
  * 127.0.0.1:3030. Run with:
@@ -11,7 +14,7 @@ import * as path from "path";
 
 import { parseNpz } from "./npz";
 import { modelFromNpz, ShengjiBotModel } from "./net";
-import { ShengjiBotRunner } from "./runner";
+import { SlotRunner } from "./runner";
 
 const WS_URL = "ws://127.0.0.1:3030/api";
 const RUN = process.env.SHENGJI_E2E === "1";
@@ -21,6 +24,19 @@ const randomRoom = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
     b.toString(16).padStart(2, "0"),
   ).join("");
+
+/** Loads a built-in level model from the site's static assets. */
+const loadBuiltin = async (id: string): Promise<ShengjiBotModel> => {
+  const file = path.join(
+    __dirname,
+    "..",
+    "..",
+    "static",
+    "models",
+    `${id}.npz`,
+  );
+  return modelFromNpz(await parseNpz(fs.readFileSync(file)));
+};
 
 interface HostConn {
   ws: WebSocket;
@@ -76,14 +92,24 @@ const send = (ws: WebSocket, action: unknown) =>
 const describeE2E = RUN ? describe : describe.skip;
 
 describeE2E("shengjiBot runner E2E", () => {
-  jest.setTimeout(6 * 60 * 1000);
+  // Four node runners infer every move in pure JS, so a full game takes
+  // several minutes; the budget below is deliberately generous.
+  jest.setTimeout(12 * 60 * 1000);
 
-  it("plays a full game in a browser-model slot alongside preset AIs", async () => {
-    // Load the level3 model locally. The slot id is opaque to the server:
-    // model files never leave the browser, so no upload happens here.
-    const npz = fs.readFileSync(path.join(__dirname, "testdata", "level3.npz"));
-    const localId = "e2e-local-level3";
-    const model: ShengjiBotModel = modelFromNpz(await parseNpz(npz));
+  it("plays a full game with all-browser AI slots", async () => {
+    // The watched slot and its three opponents, all built-in browser models.
+    // Model files never leave the browser: the server only stores the opaque
+    // slot ids, and each runner loads its model from the static assets.
+    const slots: { name: string; id: string }[] = [
+      { name: "E2EBot", id: "level3" },
+      { name: "E2EOne", id: "level1" },
+      { name: "E2ETwo", id: "level2" },
+      { name: "E2EFour", id: "level4" },
+    ];
+    const models = new Map<string, ShengjiBotModel>();
+    for (const slot of slots) {
+      models.set(slot.id, await loadBuiltin(slot.id));
+    }
 
     const room = randomRoom();
     const host = await connect(room, "E2EHost");
@@ -101,12 +127,11 @@ describeE2E("shengjiBot runner E2E", () => {
     );
     send(host.ws, { MakeObserver: me.id });
     await sleep(300);
-    for (const preset of ["aggressive", "cautious", "point_hunter"]) {
-      send(host.ws, { AddAIPlayer: { name: null, model: { Preset: preset } } });
+    for (const slot of slots) {
+      send(host.ws, {
+        AddAIPlayer: { name: slot.name, model: { Browser: slot.id } },
+      });
     }
-    send(host.ws, {
-      AddAIPlayer: { name: "E2EBot", model: { Browser: localId } },
-    });
     await sleep(500);
 
     const lobby = host.states[host.states.length - 1];
@@ -114,28 +139,32 @@ describeE2E("shengjiBot runner E2E", () => {
       (p: any) => p.name === "E2EBot",
     );
     expect(bot).toBeDefined();
-    expect(bot.ai).toEqual({ Browser: localId });
+    expect(bot.ai).toEqual({ Browser: "level3" });
 
     send(host.ws, "StartGame");
     await sleep(500);
 
-    // Start the browser runner for the slot.
+    // Start one runner per slot, like the host browser's AiRunnerManager.
     const logs: string[] = [];
-    const runner = new ShengjiBotRunner({
-      wsUrl: WS_URL,
-      roomName: room,
-      playerName: "E2EBot",
-      model,
-      onLog: (m) => logs.push(m),
-    });
-    runner.start();
+    const runners: SlotRunner[] = [];
+    for (const slot of slots) {
+      const runner = new SlotRunner({
+        wsUrl: WS_URL,
+        roomName: room,
+        playerName: slot.name,
+        model: models.get(slot.id),
+        onLog: (m) => logs.push(`${slot.name}: ${m}`),
+      });
+      runners.push(runner);
+      runner.start();
+    }
 
-    // Watch the game until it finishes or the deadline hits. Count the bot's
-    // plays from states: each play produces exactly one state whose trick's
-    // last played_cards entry is the bot.
+    // Watch the game until it finishes or the deadline hits. Count the
+    // watched bot's plays from states: each play produces exactly one state
+    // whose trick's last played_cards entry is the bot.
     const phases = new Set<string>();
     let gameFinished = false;
-    const deadline = Date.now() + 3 * 60 * 1000;
+    const deadline = Date.now() + 8 * 60 * 1000;
     let seenStates = 0;
     const countBotPlays = (): number => {
       let n = 0;
@@ -170,9 +199,9 @@ describeE2E("shengjiBot runner E2E", () => {
           );
           return total === 0;
         });
-        const trickEmpty =
-          play.trick.played_cards.length === 0 &&
-          play.trick.player_queue.length === 0;
+        // A finished game keeps a stale player_queue, so only the played
+        // cards and the empty hands identify the end.
+        const trickEmpty = play.trick.played_cards.length === 0;
         if (allEmpty && trickEmpty) {
           gameFinished = true;
           break;
@@ -188,12 +217,14 @@ describeE2E("shengjiBot runner E2E", () => {
         `progress: phase=${phase} botPlays=${botPlays} states=${host.states.length}`,
       );
       if (botPlays >= 20 && phases.has("Play")) {
-        // Enough evidence the runner plays legally and repeatedly.
+        // Enough evidence the runners play legally and repeatedly.
         break;
       }
     }
     botPlays += countBotPlays();
-    runner.stop();
+    for (const runner of runners) {
+      runner.stop();
+    }
     host.ws.close();
 
     console.log("phases seen:", Array.from(phases).join(", "));

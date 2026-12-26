@@ -145,6 +145,7 @@ export interface ShengjiBotModel {
     width: number;
     depth: number;
     format: number;
+    params?: number;
     dims: {
       play_state: number;
       play_action: number;
@@ -160,24 +161,119 @@ export interface ShengjiBotModel {
   memoryBytes: number;
 }
 
-export const SUPPORTED_FORMAT = 3;
+/** Feature dims per model format (engine/features.pxd; format 5 is current). */
+export interface FormatDims {
+  play_state: number;
+  play_action: number;
+  setup: number;
+}
+
+export const FORMAT_DIMS: Record<number, FormatDims> = {
+  3: { play_state: 1352, play_action: 204, setup: 433 },
+  4: { play_state: 1484, play_action: 262, setup: 515 },
+  5: { play_state: 1730, play_action: 270, setup: 695 },
+};
+
+export const CURRENT_FORMAT = 5;
+
+/** Which feature parts feed each network (model.py PARTS). */
+const NET_PARTS: Record<string, (keyof FormatDims)[]> = {
+  play: ["play_state", "play_action"],
+  setup: ["setup"],
+  belief: ["play_state"],
+};
+
+/**
+ * Expands a first layer from an older format's input layout to the current
+ * one, as model.py add_inputs does: each part's old rows keep their order at
+ * the start of that part's new block and the added rows stay zero, so
+ * predictions are unchanged.
+ */
+function padFirstLayer(
+  layers: NetLayer[],
+  parts: (keyof FormatDims)[],
+  from: FormatDims,
+  to: FormatDims,
+): NetLayer[] {
+  const [first, ...rest] = layers;
+  const totalFrom = parts.reduce((a, p) => a + from[p], 0);
+  const totalTo = parts.reduce((a, p) => a + to[p], 0);
+  if (first.inputs !== totalFrom || totalFrom === totalTo) return layers;
+  const w = new Float32Array(totalTo * first.outputs);
+  let oldAt = 0;
+  let newAt = 0;
+  for (const p of parts) {
+    for (let i = 0; i < from[p]; i++) {
+      w.set(
+        first.w.subarray(
+          (oldAt + i) * first.outputs,
+          (oldAt + i + 1) * first.outputs,
+        ),
+        (newAt + i) * first.outputs,
+      );
+    }
+    oldAt += from[p];
+    newAt += to[p];
+  }
+  return [{ ...first, w, inputs: totalTo }, ...rest];
+}
+
+/** Nets of a parsed model, padded to the current format when it is older. */
+function netsFromTensors(
+  tensors: Record<string, NpzTensor>,
+): { play: Net; setup: Net; belief: Net | null } {
+  const play = netFromTensors(tensors, "play");
+  const setup = netFromTensors(tensors, "setup");
+  const hasBelief = Object.keys(tensors).some((k) => k.startsWith("belief_w"));
+  const belief = hasBelief ? netFromTensors(tensors, "belief") : null;
+  return { play, setup, belief };
+}
+
+/**
+ * Pads a model's first layers from its own format's input layout to the
+ * current one, as model.py add_inputs does when the reference engine loads an
+ * older file: each part's old rows keep their order at the start of that
+ * part's new block and the added rows stay zero, so predictions are
+ * unchanged. No-op for current-format models. The feature encoder must emit
+ * the current layout for padded models to be usable.
+ */
+export function padModelToCurrent(model: ShengjiBotModel): ShengjiBotModel {
+  const from = FORMAT_DIMS[model.meta.format];
+  const to = FORMAT_DIMS[CURRENT_FORMAT];
+  if (from === undefined || from === to) return model;
+  const pad = (net: Net | null, prefix: string): Net | null =>
+    net === null
+      ? null
+      : new Net(padFirstLayer(net.layers, NET_PARTS[prefix], from, to));
+  const play = pad(model.play, "play") as Net;
+  const setup = pad(model.setup, "setup") as Net;
+  const belief = pad(model.belief, "belief");
+  const memoryBytes =
+    4 *
+    (play.parameterCount() +
+      setup.parameterCount() +
+      (belief?.parameterCount() ?? 0));
+  return { ...model, play, setup, belief, memoryBytes };
+}
 
 export function modelFromNpz(parsed: {
   meta: Record<string, unknown>;
   tensors: Record<string, NpzTensor>;
 }): ShengjiBotModel {
   const meta = parsed.meta as ShengjiBotModel["meta"];
-  if (meta.format !== SUPPORTED_FORMAT) {
-    throw new Error(
-      `unsupported model format ${meta.format} (expected ${SUPPORTED_FORMAT})`,
-    );
+  const dims = FORMAT_DIMS[meta.format];
+  if (dims === undefined) {
+    throw new Error(`unsupported model format ${meta.format}`);
   }
-  const play = netFromTensors(parsed.tensors, "play");
-  const setup = netFromTensors(parsed.tensors, "setup");
-  const hasBelief = Object.keys(parsed.tensors).some((k) =>
-    k.startsWith("belief_w"),
-  );
-  const belief = hasBelief ? netFromTensors(parsed.tensors, "belief") : null;
+  if (
+    meta.dims.play_state !== dims.play_state ||
+    meta.dims.play_action !== dims.play_action ||
+    meta.dims.setup !== dims.setup ||
+    meta.dims.one !== FEATURE_SCALE
+  ) {
+    throw new Error("model dims do not match its format");
+  }
+  const { play, setup, belief } = netsFromTensors(parsed.tensors);
   if (play.inputs !== meta.dims.play_state + meta.dims.play_action) {
     throw new Error(
       `play net expects ${play.inputs} inputs but dims say ${meta.dims.play_state + meta.dims.play_action}`,

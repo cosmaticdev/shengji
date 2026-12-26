@@ -14,26 +14,49 @@ import {
   NCARD,
   NES,
   TRUMP,
+  RAINBOW,
   SMALL_JOKER,
+  BIG_JOKER,
   cardPoints,
   formatFromPlay,
   beats,
+  setWinner,
+  isBomb,
   emptyFormat,
-  cloneFormat,
   suitCounts,
   MAXI,
+  MAXN,
 } from "./rules";
+import {
+  HouseRules,
+  HouseSettings,
+  Scale,
+  computeScale,
+  houseFromSettings,
+  policyFromHouse,
+} from "./house";
 
 export const ONE = 100;
 export const SLOTS = 58;
 export const MEMORY = 5;
-export const PLAY_STATE = 1352;
-export const PLAY_ACTION = 204;
-export const SETUP_DIM = 433;
+export const NEAR = 8; // seats from here on are only summarised (features.pxd)
+export const TABLE = 56; // features about the table and its rules
+export const FAR = 16; // about players further than seven seats away
+// Blocks were added at the end of each of these three as more rules were
+// supported (features.pxd); format 5 is current.
+export const PLAY_STATE_3 = 1352;
+export const PLAY_ACTION_3 = 204;
+export const SETUP_DIM_3 = 433;
+export const PLAY_STATE_4 = PLAY_STATE_3 + 16 + 2 * SLOTS; // 1484
+export const PLAY_ACTION_4 = PLAY_ACTION_3 + SLOTS; // 262
+export const SETUP_DIM_4 = SETUP_DIM_3 + 24 + SLOTS; // 515
+export const PLAY_STATE = PLAY_STATE_4 + TABLE + FAR + 3 * SLOTS; // 1730
+export const PLAY_ACTION = PLAY_ACTION_4 + 8; // 270
+export const SETUP_DIM = SETUP_DIM_4 + TABLE + 8 + 2 * SLOTS; // 695
 export const HOLDERS = MEMORY + 1;
 export const BELIEF = SLOTS * HOLDERS;
 
-export type Phase = "draw" | "bury" | "call" | "play" | "done";
+export type Phase = "draw" | "bury" | "call" | "play" | "done" | "steal";
 
 export interface Bid {
   seat: number; // -1 when nobody has bid
@@ -42,20 +65,38 @@ export interface Bid {
 }
 
 export interface RoundView {
+  /** House rules in absolute values (house.py's HouseRules model). */
+  H: HouseRules;
+  /** How points turn into levels, derived from H and d. */
+  S: Scale;
   n: number; // players
   d: number; // decks
   ff: boolean; // finding friends
   phase: Phase;
   rank: number; // 0 (two) .. 12 (ace)
+  /** Per-seat rank while there is no landlord (open-seat bidding). */
+  ranks: number[];
   landlord: number; // -1 until settled
   openSeat: boolean;
+  /** Who buried the kitty last: the landlord unless it was stolen. */
+  burier: number;
   turn: number;
   ncards: number;
   drawn: number;
   ksize: number;
   buried: number;
+  /** Total card points in the decks. */
+  total: number;
+  /** Per-card copy count in the decks; may be fewer than d for some cards. */
+  copies: Uint8Array;
+  /** Allow repeating a bid endlessly, as the online game does. */
+  loose: boolean;
   T: Trump;
   bid: Bid;
+  /** The card each seat bid last, or -1 (game.pyx's R.bade). */
+  bade: Int8Array;
+  /** How many of that card each seat bid last (game.pyx's R.bade_n). */
+  badeN: Int8Array;
   /** Card counts per seat; in live play only the viewing seat is filled. */
   hand: Uint8Array[];
   hn: number[];
@@ -74,6 +115,8 @@ export interface RoundView {
   fskip: number[];
   fseat: number[];
   pts: number[];
+  /** Throw-penalty fines assessed against each seat (game.pyx's R.fines). */
+  fines: number[];
   leader: number;
   played: number;
   winner: number;
@@ -84,56 +127,183 @@ export interface RoundView {
   plays: number[][];
 }
 
+/** A fresh per-seat list of played-card lists, MAXN long. */
+function emptyPlays(): number[][] {
+  return Array.from({ length: MAXN }, () => []);
+}
+
+/** Total card points in decks with these per-card copy counts. */
+function deckPoints(copies: Uint8Array): number {
+  let total = 0;
+  for (let c = 0; c < NCARD; c++) total += copies[c] * cardPoints(c);
+  return total;
+}
+
+/** The cards a house deals, their point total and the kitty size. */
+export interface DeckShape {
+  copies: Uint8Array;
+  ncards: number;
+  total: number;
+  ksize: number;
+}
+
+/**
+ * Port of game.pyx's _make_deck: which cards the decks hold, how many points
+ * they are worth and how big the kitty is, for a house at a table of `players`
+ * with `decks` decks. `ranks` holds each seat's rank and `landlord` is -1 while
+ * the bid is still open (the engine's open_seat).
+ *
+ * Returns null when the house does not fit the table, where the engine returns
+ * one of its BAD_* codes: the step will not do, a rank that is played is missing
+ * from the decks, the kitty takes too many cards out, or it leaves none to deal.
+ * (read_house's own checks, such as rules that change more decks than are in
+ * play, are not repeated here.)
+ */
+export function computeDeck(
+  H: HouseRules,
+  decks: number,
+  players: number,
+  ranks: number[],
+  landlord: number,
+): DeckShape | null {
+  const openSeat = landlord < 0;
+  // house.py normalizes lowest: zeros dropped, sorted ascending, one per deck.
+  const lowest = H.lowest.filter((r) => r > 0).sort((a, b) => a - b);
+  const copies = new Uint8Array(NCARD).fill(decks);
+  let least = 12;
+  let full = 0;
+  for (let i = 0; i < decks; i++) {
+    const low = i < 16 ? (lowest[i] ?? 0) : 0;
+    if (low < least) {
+      least = low;
+      full = 0;
+    }
+    if (low === least) full += 1;
+    for (let r = 0; r < low; r++) {
+      for (let s = 0; s < 4; s++) copies[s * 13 + r] -= 1;
+    }
+  }
+  copies[SMALL_JOKER] -= Math.min(decks, H.no_small);
+  copies[BIG_JOKER] -= Math.min(decks, H.no_big);
+  let n = 0;
+  let total = 0;
+  for (let c = 0; c < NCARD; c++) {
+    n += copies[c];
+    total += copies[c] * cardPoints(c);
+  }
+  const S = computeScale(H, decks);
+  if (S.step <= (S.even ? 0 : 5) || S.step > total || S.step % 5 !== 0) {
+    return null;
+  }
+  for (let i = 0; i < players; i++) {
+    // copies[0..12] are suit 0's cards, so copies[r] counts rank r in a suit.
+    if (
+      (openSeat || i === landlord) &&
+      ranks[i] < 13 &&
+      copies[ranks[i]] === 0
+    ) {
+      return null;
+    }
+  }
+  let size: number;
+  if (H.kitty === null) {
+    size = n % players;
+    if (size === 0) size = players;
+    if (size < 5) size += players;
+  } else {
+    size = H.kitty;
+    // Take out low cards until the rest deals evenly, but not a rank that
+    // somebody needs.
+    let r = least;
+    if (openSeat) {
+      const bad = new Array(13).fill(false);
+      bad[3] = true; // fives, tens and kings are points
+      bad[8] = true;
+      bad[11] = true;
+      for (let i = 0; i < players; i++) {
+        if (ranks[i] < 13) bad[ranks[i]] = true;
+      }
+      while (r < 13 && bad[r]) r += 1;
+      if (r === 13) r = least;
+    } else if (ranks[landlord] === least && least < 12) {
+      r += 1;
+    }
+    const remove = size < n ? (n - size) % players : 0;
+    if (remove > 4 * full) return null;
+    for (let i = 0; i < remove; i++) {
+      const c = (3 - (i % 4)) * 13 + r;
+      if (copies[c] === 0) return null;
+      copies[c] -= 1;
+    }
+    n -= remove;
+  }
+  if (size > n - players) return null;
+  return { copies, ncards: n, total, ksize: size };
+}
+
 export function emptyRoundView(): RoundView {
   const hand: Uint8Array[] = [];
   const by: Uint8Array[] = [];
   const known: Uint8Array[] = [];
   const voids: Int8Array[] = [];
   const nopair: Int8Array[] = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < MAXN; i++) {
     hand.push(new Uint8Array(NCARD));
     by.push(new Uint8Array(NCARD));
     known.push(new Uint8Array(NCARD));
     voids.push(new Int8Array(NES));
     nopair.push(new Int8Array(NES));
   }
+  const d = 2;
+  const H = houseFromSettings({});
+  const copies = new Uint8Array(NCARD).fill(d);
   return {
+    H,
+    S: computeScale(H, d),
     n: 4,
-    d: 2,
+    d,
     ff: false,
     phase: "play",
     rank: 0,
+    ranks: new Array(MAXN).fill(0),
     landlord: -1,
     openSeat: false,
+    burier: -1,
     turn: 0,
     ncards: 108,
     drawn: 0,
     ksize: 0,
     buried: 0,
-    T: new Trump(0, -1),
+    total: deckPoints(copies),
+    copies,
+    loose: true,
+    T: new Trump(0, -1, policyFromHouse(H)),
     bid: { seat: -1, card: 0, count: 0 },
+    bade: new Int8Array(MAXN).fill(-1),
+    badeN: new Int8Array(MAXN),
     hand,
-    hn: [0, 0, 0, 0, 0, 0, 0, 0],
+    hn: new Array(MAXN).fill(0),
     kitty: new Uint8Array(NCARD),
     seen: new Uint8Array(NCARD),
     by,
     known,
     voids,
     nopair,
-    team: new Int8Array(8).fill(-1),
+    team: new Int8Array(MAXN).fill(-1),
     nf: 0,
     called: 0,
     fcard: [],
     fskip: [],
     fseat: [],
-    pts: [0, 0, 0, 0, 0, 0, 0, 0],
+    pts: new Array(MAXN).fill(0),
+    fines: new Array(MAXN).fill(0),
     leader: 0,
     played: 0,
     winner: 0,
     tpts: 0,
     lead: emptyFormat(),
     win: emptyFormat(),
-    plays: [[], [], [], [], [], [], [], []],
+    plays: emptyPlays(),
   };
 }
 
@@ -271,15 +441,24 @@ function noteFollow(
   cards: number[],
 ): void {
   const s = lead.suit;
+  if (s === RAINBOW) return; // a rainbow lead teaches nothing about suits
   let inSuit = 0;
   for (const c of cards) {
     if (R.T.es[c] === s) inSuit += 1;
   }
   if (inSuit < cards.length) {
-    R.voids[seat][s] = 1;
-    R.nopair[seat][s] = 1;
+    // A bomb may be played although the player could have followed.
+    if (
+      !(isBomb(R.T, cards) && (R.T.P.bombs === 1 || R.T.es[cards[0]] === TRUMP))
+    ) {
+      R.voids[seat][s] = 1;
+      R.nopair[seat][s] = 1;
+    }
     return;
   }
+  // With longer tuples or tractors protected they may be keeping a longer
+  // tuple, so a follow shows nothing about pairs (protect none/tractors only).
+  if (R.T.P.protect !== 0 && R.T.P.protect !== 2) return;
   let need = 0;
   let widest = 1;
   for (let i = 0; i < lead.nu; i++) {
@@ -303,7 +482,7 @@ function noteFollow(
  * not touched.
  */
 export function computeTrick(R: RoundView, trick: [number, number[]][]): void {
-  R.plays = [[], [], [], [], [], [], [], []];
+  R.plays = emptyPlays();
   R.played = 0;
   R.tpts = 0;
   R.lead = emptyFormat();
@@ -315,7 +494,7 @@ export function computeTrick(R: RoundView, trick: [number, number[]][]): void {
     const [seat, cards] = trick[i];
     if (i === 0) {
       formatFromPlay(R.T, cards, R.lead);
-      R.win = cloneFormat(R.lead);
+      setWinner(R.lead, cards, R.win);
       R.winner = seat;
     } else {
       const out = emptyFormat();
@@ -345,7 +524,7 @@ export function applyPlayPublic(
   if (R.played === 0) {
     R.lead = emptyFormat();
     formatFromPlay(R.T, cards, R.lead);
-    R.win = cloneFormat(R.lead);
+    setWinner(R.lead, cards, R.win);
     R.winner = seat;
     applyPlayTrackers(R, R.lead, seat, cards, true);
   } else {
@@ -404,7 +583,7 @@ function endTrick(R: RoundView): void {
   R.turn = R.winner;
   R.played = 0;
   R.tpts = 0;
-  R.plays = [[], [], [], [], [], [], [], []];
+  R.plays = emptyPlays();
 }
 
 /** Cards that could still be in another hand, as far as this tier can tell. */
@@ -415,9 +594,12 @@ export function unseenCards(
   out: Uint8Array,
 ): void {
   for (let c = 0; c < NCARD; c++) {
-    out[c] = R.d - R.hand[seat][c];
+    // Format 5 decks may have cards removed, so this is copies, not decks.
+    out[c] = R.copies[c] - R.hand[seat][c];
     if (tier >= 4) out[c] -= R.seen[c];
-    if (tier >= 3 && seat === R.landlord) out[c] -= R.kitty[c];
+    // Kitty theft makes the burier (not necessarily the landlord) the one who
+    // knows the buried cards.
+    if (tier >= 3 && seat === R.burier) out[c] -= R.kitty[c];
   }
   if (tier < 4) {
     for (let k = 0; k < R.played; k++) {
@@ -440,11 +622,14 @@ export function othersVoid(
   return true;
 }
 
-/** Sum of points captured by the attacking team. */
+/** Sum of points captured by the attacking team, net of fines (game.pyx's
+ * attack_points: attackers contribute pts - fines, defenders contribute
+ * their fines to the attackers). */
 export function attackPoints(R: RoundView): number {
   let t = 0;
   for (let i = 0; i < R.n; i++) {
-    if (R.team[i] === 0) t += R.pts[i];
+    if (R.team[i] === 0) t += R.pts[i] - R.fines[i];
+    else if (R.team[i] === 1) t += R.fines[i];
   }
   return t;
 }
@@ -460,11 +645,18 @@ export interface FlatState {
   rank: number;
   landlord: number;
   finding_friends: boolean;
+  /** Whether the landlord was decided by bidding (game.pyx's open_seat). It
+   * stays true after the bid settles; defaults to `landlord < 0`. */
+  open_seat?: boolean;
   trump_suit: number | null;
   top_bid?: [number, number, number] | null;
+  /** All bids so far as (seat, card, count) in order; drives bade/badeN. */
+  bids?: [number, number, number][];
   kitty_size: number;
   teams: ("defend" | "attack" | null)[];
   points: number[];
+  /** Per-seat throw-penalty fines; defaults to zero. */
+  fines?: number[];
   hands: number[][];
   kitty: number[];
   trick: [number, number[]][];
@@ -473,6 +665,20 @@ export interface FlatState {
   history?: [number, number[]][];
   drawn?: number;
   bid_no?: number;
+  /** House rules in absolute values; takes precedence over `settings`. */
+  house?: HouseRules;
+  /** Server propagated settings to derive the house rules from. */
+  settings?: HouseSettings;
+  /** Per-card copy counts in the decks; defaults to `decks` for every card. */
+  copies?: number[];
+  /** Who buried the kitty last; defaults to the landlord. */
+  burier?: number;
+  /** Per-seat ranks; defaults to `rank` for every seat. */
+  ranks?: number[];
+  /** Total card points in the decks; defaults to the copies' point sum. */
+  total?: number;
+  /** Allow repeating a bid endlessly; defaults to true. */
+  loose?: boolean;
 }
 
 /**
@@ -490,13 +696,49 @@ export function roundFromFlatState(flat: FlatState): RoundView {
   R.phase = flat.phase;
   R.rank = flat.rank;
   R.landlord = flat.landlord;
-  R.openSeat = flat.landlord < 0;
+  // open_seat stays true after an open bid settles, so it is recorded
+  // explicitly rather than derived from the landlord alone.
+  R.openSeat = flat.open_seat ?? flat.landlord < 0;
   R.turn = flat.turn;
   R.ncards = NCARD * flat.decks;
   R.ksize = flat.kitty_size;
   R.buried = flat.kitty.length;
+  // Format-5 foundation fields: house rules, scale, deck composition.
+  R.H = flat.house ?? houseFromSettings(flat.settings ?? {}, flat.decks);
+  R.S = computeScale(R.H, R.d);
+  if (flat.ranks) {
+    for (let s = 0; s < MAXN; s++) R.ranks[s] = flat.ranks[s] ?? R.rank;
+  } else {
+    R.ranks.fill(R.rank);
+  }
+  R.burier = flat.burier ?? R.landlord;
+  R.loose = flat.loose ?? true;
+  if (flat.copies) {
+    let ncards = 0;
+    for (let c = 0; c < NCARD; c++) {
+      R.copies[c] = flat.copies[c] ?? R.d;
+      ncards += R.copies[c];
+    }
+    R.ncards = ncards;
+    R.total = flat.total ?? deckPoints(R.copies);
+  } else {
+    // No recorded deck: derive it from the house, as _make_deck does.
+    const shape = computeDeck(R.H, R.d, R.n, R.ranks, R.landlord);
+    if (shape) {
+      R.copies = shape.copies;
+      R.ncards = shape.ncards;
+      R.total = shape.total;
+    } else {
+      R.copies.fill(R.d);
+      R.total = deckPoints(R.copies);
+    }
+  }
   R.drawn = flat.drawn ?? R.ncards - R.ksize;
-  R.T = new Trump(flat.rank, flat.trump_suit === null ? -1 : flat.trump_suit);
+  R.T = new Trump(
+    flat.rank,
+    flat.trump_suit === null ? -1 : flat.trump_suit,
+    policyFromHouse(R.H),
+  );
   if (flat.top_bid) {
     R.bid = {
       seat: flat.top_bid[0],
@@ -504,12 +746,26 @@ export function roundFromFlatState(flat: FlatState): RoundView {
       count: flat.top_bid[2],
     };
   }
+  // Bid memory (game.pyx's bade/bade_n): each seat's last bid. Passes (count
+  // 0) record nothing, as in apply_bid. When only the top bid is recorded,
+  // just that seat's entry is known.
+  const bidHistory = flat.bids ?? (flat.top_bid ? [flat.top_bid] : []);
+  for (let i = 0; i < bidHistory.length; i++) {
+    const s = bidHistory[i][0];
+    const card = bidHistory[i][1];
+    const count = bidHistory[i][2];
+    if (count > 0 && s >= 0 && s < MAXN) {
+      R.bade[s] = card;
+      R.badeN[s] = count;
+    }
+  }
   for (let s = 0; s < R.n; s++) {
     for (const c of flat.hands[s]) R.hand[s][c] += 1;
     R.hn[s] = flat.hands[s].length;
     const t = flat.teams[s];
     R.team[s] = t === "defend" ? 1 : t === "attack" ? 0 : -1;
     R.pts[s] = flat.points[s] ?? 0;
+    R.fines[s] = flat.fines?.[s] ?? 0;
   }
   for (const c of flat.kitty) R.kitty[c] += 1;
   if (flat.calls) {

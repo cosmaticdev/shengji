@@ -1,7 +1,9 @@
 /**
  * Candidate plays for bots — an exact TypeScript port of
  * shengji_bot/engine/moves.pyx (and moves.pxd's MAXC / Moves struct) from
- * https://github.com/cosmaticdev/Shengji-Bot.
+ * https://github.com/cosmaticdev/Shengji-Bot, at the format-5 revision
+ * (rainbow leads and answers, bombs, protect-aware following, and the `whole`
+ * flag for protected longer tuples).
  *
  * A follower can have thousands of legal plays that differ only in which low
  * cards are thrown away. Bots choose from a list of at most MAXC: every single,
@@ -16,18 +18,31 @@
 import {
   Trump,
   Req,
+  Format,
   NCARD,
   NES,
   TRUMP,
+  RAINBOW,
+  SMALL_JOKER,
+  MAXD,
   MAXP,
   MAXU,
   MAXI,
   MAXT,
+  PROTECT_ALL,
+  PROTECT_LONGER,
+  PROTECT_BOTH,
   cardPoints,
   suitCounts,
   decompose,
+  formatFromPlay,
   requirements,
   bindingReq,
+  wholeReq,
+  canMatch,
+  isLegalFollow,
+  rainbowFits,
+  beatable,
   beats,
   unitBeatable,
   emptyFormat,
@@ -287,6 +302,8 @@ interface Enum {
   cap: number; // stop once M.n reaches this
   step: number; // +1 weakest first, -1 strongest first
   nodes: number;
+  /** Use only whole piles, where longer tuples are protected. */
+  whole: boolean;
   r: Req;
   M: Moves;
   cnt: Int8Array; // [MAXI]
@@ -308,7 +325,7 @@ function emit(E: Enum): void {
   fill(E.T, pool, p, E.size - p.n, E.M);
 }
 
-/** Port of _tuples. */
+/** Port of _tuples (with the `whole` flag for protected longer tuples). */
 function tuples(E: Enum, w: number, left: number, at: number): void {
   const n = E.T.n[E.es];
   E.nodes += 1;
@@ -323,7 +340,7 @@ function tuples(E: Enum, w: number, left: number, at: number): void {
     at = E.step > 0 ? 0 : n - 1;
   }
   while (0 <= at && at < n) {
-    if (E.cnt[at] >= w) {
+    if (E.cnt[at] === w || (E.cnt[at] > w && !E.whole)) {
       E.cnt[at] -= w;
       E.took[at] += w;
       tuples(E, w, left - 1, at);
@@ -334,13 +351,13 @@ function tuples(E: Enum, w: number, left: number, at: number): void {
   }
 }
 
-/** Port of _chains. */
+/** Port of _chains (with the `whole` flag). */
 function chains(E: Enum, k: number, j: number, at: number): void {
   const n = E.T.n[E.es];
   E.nodes += 1;
   if (E.M.n >= E.cap || E.nodes > 4000) return;
   if (k === E.r.nadj) {
-    tuples(E, 5, 0, 0); // w starts at MAXD + 1 and is decremented first
+    tuples(E, MAXD + 1, 0, 0); // w starts at MAXD + 1 and is decremented first
     return;
   }
   if (j < 0) {
@@ -352,7 +369,7 @@ function chains(E: Enum, k: number, j: number, at: number): void {
     return;
   }
   const w = E.r.aw[k][j];
-  if (E.cnt[at] < w) return;
+  if (E.cnt[at] < w || (E.whole && E.cnt[at] > w)) return;
   E.cnt[at] -= w;
   E.took[at] += w;
   if (j + 1 === E.r.alen[k]) {
@@ -377,6 +394,7 @@ function meet(
   r: Req,
   size: number,
   room: number,
+  whole: boolean,
   M: Moves,
 ): void {
   const E: Enum = {
@@ -386,6 +404,7 @@ function meet(
     cap: 0,
     step: 1,
     nodes: 0,
+    whole,
     r,
     M,
     cnt: cnt.slice(),
@@ -421,13 +440,72 @@ function runs(
   len: number,
   M: Moves,
 ): void {
-  if (cnt[at] < w || len === MAXT) return;
+  // Leave room for all groups of a hand.
+  if (cnt[at] < w || len === MAXT || M.n >= MAXC - 64) return;
   push(T, es, at, w, p);
-  if (len >= 1) addBuf(M, p);
+  if (len >= 1 + T.P.length) addBuf(M, p);
   for (let s = 0; s < T.nsucc[es][at]; s++) {
     runs(T, es, cnt, w, T.succ[es][at][s], p, len + 1, M);
   }
   p.n -= w;
+}
+
+/**
+ * Port of _rainbow_leads: cards of one rank over four suits — all of them, as
+ * few as possible, and safe throws.
+ */
+function rainbowLeads(
+  T: Trump,
+  hand: Uint8Array,
+  unseen: Uint8Array,
+  M: Moves,
+): void {
+  const every = new PlayBuf();
+  const few = new PlayBuf();
+  const safe = new PlayBuf();
+  const f = emptyFormat();
+  let sure = 0;
+  for (let r = 0; r < 13; r++) {
+    every.n = 0;
+    few.n = 0;
+    for (let s = 0; s < 4; s++) {
+      const c = s * 13 + r;
+      for (let i = 0; i < hand[c]; i++) {
+        every.c[every.n] = c;
+        every.n += 1;
+      }
+      if (hand[c]) {
+        few.c[few.n] = c;
+        few.n += 1;
+      }
+    }
+    for (let s = 0; s < 4; s++) {
+      const c = s * 13 + r;
+      for (let i = 1; i < hand[c]; i++) {
+        if (few.n < T.P.rainbow) {
+          few.c[few.n] = c;
+          few.n += 1;
+        }
+      }
+    }
+    if (
+      every.n < T.P.rainbow ||
+      !formatFromPlay(T, every.c.slice(0, every.n), f) ||
+      f.suit !== RAINBOW
+    ) {
+      continue;
+    }
+    addBuf(M, every);
+    addBuf(M, few);
+    if (beatable(T, unseen, f) < 0) {
+      sure += 1;
+      for (let i = 0; i < every.n; i++) {
+        safe.c[safe.n] = every.c[i];
+        safe.n += 1;
+      }
+    }
+  }
+  if (sure > 1) addBuf(M, safe);
 }
 
 /** Port of _lead_moves. */
@@ -442,6 +520,9 @@ export function leadMoves(
   const cnt = new Int8Array(MAXI);
   const out = new Int8Array(MAXI);
   unseenCards(R, seat, tier, unseen);
+  if (T.P.rainbow) {
+    rainbowLeads(T, R.hand[seat], unseen, M);
+  }
   for (let es = 0; es < NES; es++) {
     const total = suitCounts(T, R.hand[seat], es, cnt);
     if (total === 0) continue;
@@ -468,13 +549,19 @@ export function leadMoves(
       if (safe > 1) addBuf(M, p);
       if (es !== TRUMP && total <= 10) addBuf(M, whole);
     }
-    for (let w = R.d; w >= 2; w--) {
+    let top = 0;
+    for (let i = 0; i < T.n[es]; i++) {
+      top = Math.max(top, cnt[i]);
+    }
+    // range(top, max(1, 1 + P.width), -1) stops before the bound, so the
+    // smallest width tried is one more than it.
+    for (let w = top; w > Math.max(1, 1 + T.P.width); w--) {
       for (let i = 0; i < T.n[es]; i++) {
         const p = new PlayBuf();
         runs(T, es, cnt, w, i, p, 0, M);
       }
     }
-    for (let w = R.d; w >= 1; w--) {
+    for (let w = top; w >= 1; w--) {
       for (let i = 0; i < T.n[es]; i++) {
         if (cnt[i] >= w) {
           const p = new PlayBuf();
@@ -557,6 +644,174 @@ function cheapestOverruff(R: RoundView, trumps: Int8Array, M: Moves): void {
   }
 }
 
+/** Port of the Ranks struct: state for answering a rainbow lead. */
+interface Ranks {
+  T: Trump;
+  f: Format;
+  M: Moves;
+  hand: Uint8Array;
+  have: Uint8Array; // [13]
+  take: Uint8Array; // [13]
+  step: number;
+  cap: number;
+  nodes: number;
+}
+
+/** Port of _answer_ranks: choose the ranks that answer each unit of a rainbow. */
+function answerRanks(E: Ranks, k: number): void {
+  E.nodes += 1;
+  if (E.M.n >= E.cap || E.nodes > 4000) return;
+  if (k === E.f.nu) {
+    const p = new PlayBuf();
+    for (let r = 0; r < 13; r++) {
+      let left = E.take[r];
+      for (let turn = 0; turn < 2; turn++) {
+        // trumps last
+        for (let s = 0; s < 4; s++) {
+          if ((E.T.es[s * 13 + r] === TRUMP ? 1 : 0) !== turn) continue;
+          const take = Math.min(left, E.hand[s * 13 + r]);
+          for (let i = 0; i < take; i++) {
+            p.c[p.n] = s * 13 + r;
+            p.n += 1;
+          }
+          left -= take;
+        }
+      }
+    }
+    addBuf(E.M, p);
+    return;
+  }
+  let r = E.step > 0 ? 0 : 12;
+  while (0 <= r && r < 13) {
+    if (E.have[r] >= E.f.u[k].w) {
+      E.have[r] -= E.f.u[k].w;
+      E.take[r] += E.f.u[k].w;
+      answerRanks(E, k + 1);
+      E.have[r] += E.f.u[k].w;
+      E.take[r] -= E.f.u[k].w;
+    }
+    r += E.step;
+  }
+}
+
+/** Port of _answer_rainbow. */
+function answerRainbow(R: RoundView, seat: number, M: Moves): void {
+  const T = R.T;
+  if (!rainbowFits(R.hand[seat], R.lead)) {
+    const none = new PlayBuf();
+    fill(T, R.hand[seat], none, R.lead.size, M);
+    return;
+  }
+  const E: Ranks = {
+    T,
+    f: R.lead,
+    M,
+    hand: R.hand[seat],
+    have: new Uint8Array(13),
+    take: new Uint8Array(13),
+    step: 1,
+    cap: 32,
+    nodes: 0,
+  };
+  for (let c = 0; c < SMALL_JOKER; c++) {
+    E.have[c % 13] += E.hand[c];
+  }
+  E.step = 1;
+  E.cap = 32;
+  E.nodes = 0;
+  answerRanks(E, 0);
+  E.step = -1;
+  E.cap = 64;
+  E.nodes = 0;
+  answerRanks(E, 0);
+}
+
+/** Port of _keep_legal: filter all candidates through is_legal_follow. */
+function keepLegal(R: RoundView, seat: number, M: Moves): void {
+  let n = 0;
+  for (let i = 0; i < M.n; i++) {
+    if (isLegalFollow(R.T, R.hand[seat], R.lead, M.p[i])) {
+      M.p[n] = M.p[i];
+      M.h[n] = M.h[i];
+      n += 1;
+    }
+  }
+  M.n = n;
+  M.p.length = n;
+  M.h.length = n;
+}
+
+/** Port of _find_legal: try all ways to follow suit until one is legal. */
+function findLegal(
+  R: RoundView,
+  seat: number,
+  cnt: Int8Array,
+  at: number,
+  p: PlayBuf,
+  M: Moves,
+): boolean {
+  const es = R.lead.suit;
+  const need = R.lead.size - p.n;
+  if (need === 0) {
+    if (!isLegalFollow(R.T, R.hand[seat], R.lead, p.c.slice(0, p.n))) {
+      return false;
+    }
+    addBuf(M, p);
+    return true;
+  }
+  if (at === R.T.n[es]) return false;
+  for (let i = 0; i <= Math.min(need, cnt[at]); i++) {
+    const k = Math.min(need, cnt[at]) - i;
+    push(R.T, es, at, k, p);
+    if (findLegal(R, seat, cnt, at + 1, p, M)) return true;
+    p.n -= k;
+  }
+  return false;
+}
+
+/**
+ * Choose from more cards of the led suit than are needed. Port of _follow_suit
+ * (protect-policy-aware).
+ */
+function followSuit(
+  R: RoundView,
+  seat: number,
+  cnt: Int8Array,
+  M: Moves,
+): void {
+  const T = R.T;
+  const f = R.lead;
+  const pool = new Uint8Array(NCARD);
+  const none = new PlayBuf();
+  const protect = T.P.protect;
+  if (
+    protect !== PROTECT_ALL &&
+    protect !== PROTECT_LONGER &&
+    protect !== PROTECT_BOTH
+  ) {
+    meet(T, f.suit, cnt, bindingReq(T, f.suit, cnt, f), f.size, 64, false, M);
+    return;
+  }
+  for (let c = 0; c < T.n[f.suit]; c++) {
+    pool[T.order[f.suit][c]] = cnt[c];
+  }
+  if (protect === PROTECT_ALL) {
+    const r = requirements(T, f).r[0];
+    if (canMatch(T, f.suit, cnt, r)) {
+      meet(T, f.suit, cnt, r, f.size, 48, false, M);
+    }
+    fill(T, pool, none, f.size, M);
+    return;
+  }
+  meet(T, f.suit, cnt, wholeReq(T, f.suit, cnt, f), f.size, 48, true, M);
+  meet(T, f.suit, cnt, bindingReq(T, f.suit, cnt, f), f.size, 48, false, M);
+  fill(T, pool, none, f.size, M);
+  keepLegal(R, seat, M);
+  if (M.n === 0) {
+    findLegal(R, seat, cnt, 0, none, M);
+  }
+}
+
 /** Port of _follow_moves. */
 export function followMoves(R: RoundView, seat: number, M: Moves): void {
   const T = R.T;
@@ -565,7 +820,24 @@ export function followMoves(R: RoundView, seat: number, M: Moves): void {
   const cnt = new Int8Array(MAXI);
   const base = new PlayBuf();
   const need = f.size;
+  if (f.suit === RAINBOW) {
+    answerRainbow(R, seat, M);
+    return;
+  }
+  if (T.P.bombs && need >= 4) {
+    for (let c = 0; c < NCARD; c++) {
+      if (R.hand[seat][c] >= need) {
+        base.n = need;
+        for (let i = 0; i < need; i++) base.c[i] = c;
+        if (isLegalFollow(T, R.hand[seat], f, base.c.slice(0, base.n))) {
+          addBuf(M, base);
+        }
+      }
+    }
+    base.n = 0;
+  }
   const have = suitCounts(T, R.hand[seat], f.suit, cnt);
+  base.n = 0;
   if (have > need) {
     if (need === 1) {
       for (let c = 0; c < T.n[f.suit]; c++) {
@@ -576,7 +848,7 @@ export function followMoves(R: RoundView, seat: number, M: Moves): void {
         }
       }
     } else {
-      meet(T, f.suit, cnt, bindingReq(T, f.suit, cnt, f), need, 64, M);
+      followSuit(R, seat, cnt, M);
     }
     return;
   }
@@ -593,7 +865,7 @@ export function followMoves(R: RoundView, seat: number, M: Moves): void {
       if (R.win.suit === TRUMP && f.nu > 1) {
         cheapestOverruff(R, cnt, M);
       }
-      meet(T, TRUMP, cnt, requirements(f).r[0], need, 48, M);
+      meet(T, TRUMP, cnt, requirements(T, f).r[0], need, 48, false, M);
     }
   }
   pool.set(R.hand[seat]);
