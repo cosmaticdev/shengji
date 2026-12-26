@@ -107,6 +107,38 @@ describe("buildAgentInviteBlob", () => {
     expect(multi).toContain('{"Action":"CheckIn"} check-in');
   });
 
+  it("mandates programmatic connection and forbids browser automation", () => {
+    expect(single).toContain("HOW YOU MUST CONNECT");
+    expect(single).toContain("DO NOT open a web browser");
+    expect(single).toContain("DO NOT use browser automation");
+    expect(single).toContain("do NOT fall back to a browser");
+    expect(single).toContain("You MUST connect programmatically");
+  });
+
+  it("includes a complete ready-made player script", () => {
+    expect(single).toContain("READY-MADE PLAYER SCRIPT");
+    expect(single).toContain("// ==== BEGIN SCRIPT ====");
+    expect(single).toContain("// ==== END SCRIPT ====");
+    expect(single).toContain("node play.mjs <slotName>");
+    expect(single).toContain("function buildCandidates(P)");
+    expect(single).toContain("function onState(state)");
+    expect(single).toContain('send({ Action: "CheckIn" })');
+    expect(single).toContain("MOVE_DELAY_MS = 1500");
+    // The script must not contain template-literal syntax that would break
+    // the surrounding TypeScript template literal.
+    const script = single.split("// ==== BEGIN SCRIPT ====")[1];
+    expect(script).not.toContain("${");
+    expect(script).not.toContain("`");
+  });
+
+  it("documents connection troubleshooting without browser fallback", () => {
+    expect(single).toContain("TROUBLESHOOTING CONNECTION FAILURES");
+    expect(single).toContain("non-101 status code");
+    expect(single).toContain("Just a moment...");
+    expect(single).toContain("ws://localhost:3030/api");
+    expect(single).toContain("do NOT switch to browser automation");
+  });
+
   it("produces a stable, non-empty prompt", () => {
     expect(single.length).toBeGreaterThan(2000);
     expect(buildAgentInviteBlob(ROOM, ["External AI 1"], URL)).toBe(single);
