@@ -10,7 +10,7 @@
  * (seen, by, known, voids, nopair) are applied incrementally.
  */
 
-import { ShengjiBotModel } from "./net";
+import { ShengjiBotModel, padModelToCurrent } from "./net";
 import {
   RoundView,
   emptyRoundView,
@@ -148,12 +148,20 @@ export interface SlotPolicy {
   ): { card: number; skip: number }[];
 }
 
-/** Policy backed by a Shengji-Bot value network. */
+/**
+ * Policy backed by a Shengji-Bot value network. The model is padded to the
+ * current feature format here (model.py's add_inputs, net.ts's
+ * padModelToCurrent) so every caller — built-in levels, uploaded npz files and
+ * tests — runs it together with the format-5 encoders, exactly as the
+ * reference engine does when it loads an older file. modelFromNpz deliberately
+ * does not pad, so load-time tests see the file as written.
+ */
 export function shengjiBotPolicy(model: ShengjiBotModel): SlotPolicy {
+  const padded = padModelToCurrent(model);
   return {
-    choosePlay: (R, seat) => choosePlay(R, model, seat),
-    chooseBid: (R, seat) => chooseBid(R, model, seat),
-    chooseBury: (R) => chooseBury(R, model),
+    choosePlay: (R, seat) => choosePlay(R, padded, seat),
+    chooseBid: (R, seat) => chooseBid(R, padded, seat),
+    chooseBury: (R) => chooseBury(R, padded),
     chooseFriends: (R, remaining) => {
       const out: { card: number; skip: number }[] = [];
       // Work on a scratch copy so each choice sees the previous calls.
@@ -164,7 +172,7 @@ export function shengjiBotPolicy(model: ShengjiBotModel): SlotPolicy {
         fseat: R.fseat.slice(),
       };
       for (let i = 0; i < remaining; i++) {
-        const choice = chooseCall(scratch, model);
+        const choice = chooseCall(scratch, padded);
         out.push(choice);
         scratch.fcard.push(choice.card);
         scratch.fskip.push(choice.skip);
@@ -562,6 +570,19 @@ export class SlotRunner {
       }
     }
     this.prevBidCount = bids.length;
+    // Each seat's last bid (game.pyx's bade/bade_n), rebuilt from the full
+    // list so a takeback cannot leave stale entries; passes record nothing.
+    R.bade.fill(-1);
+    R.badeN.fill(0);
+    for (let i = 0; i < bids.length; i++) {
+      const b = bids[i];
+      const seat = this.players.findIndex((p) => p.id === b.id);
+      const card = cardCharToId(b.card);
+      if (seat >= 0 && card >= 0 && b.count > 0) {
+        R.bade[seat] = card;
+        R.badeN[seat] = b.count;
+      }
+    }
     if (bids.length > 0) {
       const top = bids[bids.length - 1];
       R.bid = {

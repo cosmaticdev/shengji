@@ -93,6 +93,10 @@ export interface RoundView {
   loose: boolean;
   T: Trump;
   bid: Bid;
+  /** The card each seat bid last, or -1 (game.pyx's R.bade). */
+  bade: Int8Array;
+  /** How many of that card each seat bid last (game.pyx's R.bade_n). */
+  badeN: Int8Array;
   /** Card counts per seat; in live play only the viewing seat is filled. */
   hand: Uint8Array[];
   hn: number[];
@@ -275,6 +279,8 @@ export function emptyRoundView(): RoundView {
     loose: true,
     T: new Trump(0, -1, policyFromHouse(H)),
     bid: { seat: -1, card: 0, count: 0 },
+    bade: new Int8Array(MAXN).fill(-1),
+    badeN: new Int8Array(MAXN),
     hand,
     hn: new Array(MAXN).fill(0),
     kitty: new Uint8Array(NCARD),
@@ -639,8 +645,13 @@ export interface FlatState {
   rank: number;
   landlord: number;
   finding_friends: boolean;
+  /** Whether the landlord was decided by bidding (game.pyx's open_seat). It
+   * stays true after the bid settles; defaults to `landlord < 0`. */
+  open_seat?: boolean;
   trump_suit: number | null;
   top_bid?: [number, number, number] | null;
+  /** All bids so far as (seat, card, count) in order; drives bade/badeN. */
+  bids?: [number, number, number][];
   kitty_size: number;
   teams: ("defend" | "attack" | null)[];
   points: number[];
@@ -685,7 +696,9 @@ export function roundFromFlatState(flat: FlatState): RoundView {
   R.phase = flat.phase;
   R.rank = flat.rank;
   R.landlord = flat.landlord;
-  R.openSeat = flat.landlord < 0;
+  // open_seat stays true after an open bid settles, so it is recorded
+  // explicitly rather than derived from the landlord alone.
+  R.openSeat = flat.open_seat ?? flat.landlord < 0;
   R.turn = flat.turn;
   R.ncards = NCARD * flat.decks;
   R.ksize = flat.kitty_size;
@@ -732,6 +745,19 @@ export function roundFromFlatState(flat: FlatState): RoundView {
       card: flat.top_bid[1],
       count: flat.top_bid[2],
     };
+  }
+  // Bid memory (game.pyx's bade/bade_n): each seat's last bid. Passes (count
+  // 0) record nothing, as in apply_bid. When only the top bid is recorded,
+  // just that seat's entry is known.
+  const bidHistory = flat.bids ?? (flat.top_bid ? [flat.top_bid] : []);
+  for (let i = 0; i < bidHistory.length; i++) {
+    const s = bidHistory[i][0];
+    const card = bidHistory[i][1];
+    const count = bidHistory[i][2];
+    if (count > 0 && s >= 0 && s < MAXN) {
+      R.bade[s] = card;
+      R.badeN[s] = count;
+    }
   }
   for (let s = 0; s < R.n; s++) {
     for (const c of flat.hands[s]) R.hand[s][c] += 1;

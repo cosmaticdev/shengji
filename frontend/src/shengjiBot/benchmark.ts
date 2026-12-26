@@ -5,7 +5,7 @@
  * footprint.
  */
 
-import { ShengjiBotModel } from "./net";
+import { ShengjiBotModel, padModelToCurrent } from "./net";
 import {
   RoundView,
   emptyRoundView,
@@ -130,8 +130,15 @@ function syntheticSituation(seed: number, tricksPlayed: number): RoundView {
 /**
  * Measures decision latency over several synthetic situations. Returns
  * average and worst ms per move plus model size facts.
+ *
+ * The model is padded to the current feature format first, exactly as
+ * shengjiBotPolicy runs it, so an uploaded older-format model is benchmarked
+ * on the same footing as it will play (and the format-5 encoders' vectors fit
+ * its first layer). The reported size facts are the padded model's, i.e. what
+ * actually runs in the browser.
  */
 export function benchmarkModel(model: ShengjiBotModel): BenchmarkResult {
+  const padded = padModelToCurrent(model);
   const situations = [
     syntheticSituation(11, 0),
     syntheticSituation(22, 2),
@@ -144,9 +151,9 @@ export function benchmarkModel(model: ShengjiBotModel): BenchmarkResult {
   let decisions = 0;
   for (const R of situations) {
     // Warm-up call to avoid measuring JIT warmup in the first decision.
-    scorePlays(R, model, R.turn);
+    scorePlays(R, padded, R.turn);
     const t0 = performance.now();
-    const { cands } = scorePlays(R, model, R.turn);
+    const { cands } = scorePlays(R, padded, R.turn);
     const dt = performance.now() - t0;
     total += dt;
     max = Math.max(max, dt);
@@ -154,15 +161,15 @@ export function benchmarkModel(model: ShengjiBotModel): BenchmarkResult {
     decisions += 1;
   }
   const parameterCount =
-    model.play.parameterCount() +
-    model.setup.parameterCount() +
-    (model.belief?.parameterCount() ?? 0);
+    padded.play.parameterCount() +
+    padded.setup.parameterCount() +
+    (padded.belief?.parameterCount() ?? 0);
   return {
     msPerMove: total / decisions,
     maxMsPerMove: max,
     candidatesPerMove: candidates / decisions,
     decisions,
-    memoryBytes: model.memoryBytes,
+    memoryBytes: padded.memoryBytes,
     parameterCount,
   };
 }
