@@ -3,7 +3,7 @@ import * as React from "react";
 import { AppStateContext } from "./AppStateProvider";
 import { WebsocketContext } from "./WebsocketProvider";
 import { buildAgentInviteBlob } from "./agentInvite";
-import { AiWeights, ModelSource, Player } from "./gen-types";
+import { ModelSource, Player } from "./gen-types";
 import { parseNpz } from "./shengjiBot/npz";
 import { modelFromNpz, ShengjiBotModel } from "./shengjiBot/net";
 import {
@@ -15,25 +15,15 @@ import {
 } from "./shengjiBot/benchmark";
 import { listModels, saveModel, StoredModelInfo } from "./modelStore";
 import { countNumericLeaves, customModelLabel, isObject } from "./modelLabel";
+import { BUILTIN_MODELS, builtinModelById } from "./shengjiBot/builtinModels";
 
 import type { JSX } from "react";
-
-interface PresetModelInfo {
-  id: string;
-  name: string;
-  description: string;
-  weights: AiWeights;
-}
-
-interface AiModelsResponse {
-  presets: PresetModelInfo[];
-}
 
 interface IProps {
   players: Player[];
 }
 
-type ModelSelection = string; // "preset:<id>" | "uploaded:<id>" | "browser:<id>" | "custom" | "external"
+type ModelSelection = string; // "browser:<id>" | "uploaded:<id>" | "custom" | "external"
 
 const selectionToModelSource = (selection: ModelSelection): ModelSource => {
   if (selection === "external") {
@@ -43,21 +33,21 @@ const selectionToModelSource = (selection: ModelSelection): ModelSource => {
   if (kind === "uploaded") {
     return { Uploaded: id };
   }
-  if (kind === "browser") {
-    return { Browser: id };
-  }
-  return { Preset: id };
+  return { Browser: id };
 };
 
 const modelSourceLabel = (model: ModelSource): string => {
   if (model === "External") {
     return "external agent";
   }
-  if ("Preset" in model) {
-    return `preset ${model.Preset}`;
-  }
   if ("Browser" in model) {
-    return `browser model ${model.Browser}`;
+    const builtin = builtinModelById(model.Browser);
+    return builtin !== undefined
+      ? builtin.name
+      : `browser model ${model.Browser}`;
+  }
+  if ("Preset" in model) {
+    return `preset ${model.Preset} (no longer supported)`;
   }
   return `uploaded ${model.Uploaded}`;
 };
@@ -65,9 +55,6 @@ const modelSourceLabel = (model: ModelSource): string => {
 const AIControls = (props: IProps): JSX.Element => {
   const { send } = React.useContext(WebsocketContext);
   const { state: appState } = React.useContext(AppStateContext);
-  const [models, setModels] = React.useState<AiModelsResponse>({
-    presets: [],
-  });
   const [localModels, setLocalModels] = React.useState<StoredModelInfo[]>([]);
   const [selection, setSelection] = React.useState<ModelSelection>("");
   const [uploadError, setUploadError] = React.useState<string | null>(null);
@@ -88,23 +75,12 @@ const AIControls = (props: IProps): JSX.Element => {
   const npzInputRef = React.useRef<HTMLInputElement>(null);
 
   const refreshModels = React.useCallback(() => {
-    fetch("/api/ai_models")
-      .then((r) => r.json())
-      .then((data: AiModelsResponse) => {
-        setModels(data);
-        setSelection((prev) => {
-          if (prev !== "") {
-            return prev;
-          }
-          return data.presets.length > 0
-            ? `preset:${data.presets[0].id}`
-            : "external";
-        });
-      })
-      .catch((e) => console.error("failed to fetch AI models", e));
     listModels()
       .then(setLocalModels)
       .catch((e) => console.error("failed to list local models", e));
+    setSelection((prev) =>
+      prev === "" ? `browser:${BUILTIN_MODELS[0].id}` : prev,
+    );
   }, []);
 
   React.useEffect(() => {
@@ -269,8 +245,8 @@ const AIControls = (props: IProps): JSX.Element => {
       .finally(() => setNpzBusy(false));
   };
 
-  const selectedPreset = models.presets.find(
-    (p) => selection === `preset:${p.id}`,
+  const selectedBuiltin = BUILTIN_MODELS.find(
+    (m) => selection === `browser:${m.id}`,
   );
 
   return (
@@ -283,9 +259,9 @@ const AIControls = (props: IProps): JSX.Element => {
             value={selection}
             onChange={(e) => setSelection(e.target.value)}
           >
-            {models.presets.map((p) => (
-              <option value={`preset:${p.id}`} key={p.id}>
-                {p.name}
+            {BUILTIN_MODELS.map((m) => (
+              <option value={`browser:${m.id}`} key={m.id}>
+                {m.name}
               </option>
             ))}
             {localModels.map((m) => (
@@ -327,9 +303,12 @@ const AIControls = (props: IProps): JSX.Element => {
           Fill lobby with AI
         </button>
       </div>
-      {selectedPreset !== undefined && (
+      {selectedBuiltin !== undefined && (
         <p>
-          <small>{selectedPreset.description}</small>
+          <small>
+            {selectedBuiltin.blurb} Tier {selectedBuiltin.tier},{" "}
+            {selectedBuiltin.parameters.toLocaleString()} parameters.
+          </small>
         </p>
       )}
       {selection === "custom" && (

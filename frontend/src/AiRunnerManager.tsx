@@ -7,6 +7,7 @@ import { modelFromNpz } from "./shengjiBot/net";
 import { SlotRunner, SlotPolicy, shengjiBotPolicy } from "./shengjiBot/runner";
 import { aiWeightsPolicy } from "./shengjiBot/aiWeights";
 import { getModel } from "./modelStore";
+import { builtinModelById, loadBuiltinModel } from "./shengjiBot/builtinModels";
 import { AiWeights } from "./gen-types";
 
 import type { JSX } from "react";
@@ -45,6 +46,32 @@ function slotModelRef(ai: ModelSource | null | undefined): SlotModelRef | null {
   return null;
 }
 
+function loadSlotPolicy(ref: SlotModelRef): Promise<SlotPolicy> {
+  if (ref.kind === "browser" && builtinModelById(ref.id) !== undefined) {
+    // Built-in models ship as static assets; everything else lives in
+    // this browser's IndexedDB.
+    return loadBuiltinModel(ref.id).then((model) => shengjiBotPolicy(model));
+  }
+  return getModel(ref.id).then((record) => {
+    if (record === null) {
+      throw new Error(
+        "model not found in this browser (models are stored per-browser in IndexedDB)",
+      );
+    }
+    if (ref.kind === "browser") {
+      return parseNpz(new Uint8Array(record.bytes)).then((parsed) =>
+        shengjiBotPolicy(modelFromNpz(parsed)),
+      );
+    }
+    const parsed = JSON.parse(new TextDecoder().decode(record.bytes));
+    const weights: AiWeights =
+      parsed !== null && typeof parsed === "object" && "weights" in parsed
+        ? (parsed as { weights: AiWeights }).weights
+        : (parsed as AiWeights);
+    return aiWeightsPolicy(weights);
+  });
+}
+
 function websocketUrl(): string {
   const runtimeHost = (window as unknown as { _WEBSOCKET_HOST?: string })
     ._WEBSOCKET_HOST;
@@ -68,9 +95,10 @@ interface RunningSlot {
 }
 
 /**
- * Runs browser-model AI slots (Shengji-Bot .npz networks and uploaded
- * weights) in this tab. Model files are stored only in this browser's
- * IndexedDB, never on the server; every decision happens here.
+ * Runs browser-model AI slots (the built-in Shengji-Bot levels, uploaded
+ * .npz networks, and uploaded weights) in this tab. Uploaded model files are
+ * stored only in this browser's IndexedDB, never on the server; every
+ * decision happens here.
  *
  * To avoid two humans in one room both driving the same slot, runners only
  * start when the local user is an observer or the first human player in turn
@@ -132,26 +160,7 @@ const AiRunnerManager = (): JSX.Element | null => {
       };
       runners.set(playerId, placeholder);
       setTick((t) => t + 1);
-      const loadPolicy: Promise<SlotPolicy> = getModel(info.ref.id).then(
-        (record) => {
-          if (record === null) {
-            throw new Error(
-              "model not found in this browser (models are stored per-browser in IndexedDB)",
-            );
-          }
-          if (info.ref.kind === "browser") {
-            return parseNpz(new Uint8Array(record.bytes)).then((parsed) =>
-              shengjiBotPolicy(modelFromNpz(parsed)),
-            );
-          }
-          const parsed = JSON.parse(new TextDecoder().decode(record.bytes));
-          const weights: AiWeights =
-            parsed !== null && typeof parsed === "object" && "weights" in parsed
-              ? (parsed as { weights: AiWeights }).weights
-              : (parsed as AiWeights);
-          return aiWeightsPolicy(weights);
-        },
-      );
+      const loadPolicy: Promise<SlotPolicy> = loadSlotPolicy(info.ref);
       loadPolicy
         .then((policy) => {
           const existing = runners.get(playerId);
@@ -252,9 +261,9 @@ const AiRunnerManager = (): JSX.Element | null => {
         </div>
       ))}
       <div style={{ color: "#9ca3af", fontSize: "11px", marginTop: "4px" }}>
-        Custom models (uploaded weights and Shengji-Bot networks) run locally in
-        this tab, never on the server; keep it open while playing. If several
-        people are in the room, only one tab should drive the slots.
+        Built-in and custom models run locally in this tab, never on the server;
+        keep it open while playing. If several people are in the room, only one
+        tab should drive the slots.
       </div>
     </div>
   );
