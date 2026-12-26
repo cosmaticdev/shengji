@@ -236,6 +236,12 @@ export class SlotRunner {
   private players: ServerPlayer[] = [];
   private view: RoundView = emptyRoundView();
   private viewStarted = false;
+  /**
+   * Whether this round's landlord is decided by bidding (game.pyx's
+   * open_seat, latched at round_init and never cleared within the round).
+   * False when joining mid-round, where the round's start was not seen.
+   */
+  private openingRound = false;
   private prevPlayed: PlayedCards[] = [];
   private prevBidCount = 0;
   private lastActionAt = 0;
@@ -447,6 +453,7 @@ export class SlotRunner {
     this.fallbackRetries = 0;
     // A new game: reset all cumulative memory.
     this.viewStarted = false;
+    this.openingRound = false;
     this.prevPlayed = [];
     this.prevBidCount = 0;
   }
@@ -485,6 +492,7 @@ export class SlotRunner {
   private onDraw(state: DrawState): void {
     this.syncPlayers(state.propagated);
     if (this.myId === null || this.mySeat < 0) return;
+    const roundStart = !this.viewStarted;
     const R = this.ensureView(
       state.propagated,
       state.num_decks,
@@ -500,7 +508,13 @@ export class SlotRunner {
       state.propagated.landlord === null
         ? -1
         : this.players.findIndex((p) => p.id === state.propagated.landlord);
-    R.openSeat = R.landlord < 0;
+    // open_seat is a round-level constant in the engine: true when the round
+    // started with the landlord undecided (bidding decides), and it stays
+    // true after the bid settles. Latch it at the round's first draw state.
+    if (roundStart) {
+      this.openingRound = R.landlord < 0;
+    }
+    R.openSeat = this.openingRound;
     // The landlord is known now, so the deck can be rebuilt with it.
     this.syncDeck(R);
     R.drawn = R.ncards - R.ksize - state.deck.length;
@@ -607,7 +621,7 @@ export class SlotRunner {
     R.rank = rank;
     R.T = new Trump(rank, suit, policyFromHouse(R.H));
     R.landlord = this.players.findIndex((p) => p.id === state.landlord);
-    R.openSeat = false;
+    R.openSeat = this.openingRound;
     R.ksize = state.kitty_size;
     const mode = gameModeInfo(state.game_mode);
     R.phase = state.finalized ? (mode.ff ? "call" : "play") : "bury";
@@ -695,7 +709,7 @@ export class SlotRunner {
     R.rank = rank;
     R.T = new Trump(rank, suit, policyFromHouse(R.H));
     R.landlord = this.players.findIndex((p) => p.id === state.landlord);
-    R.openSeat = false;
+    R.openSeat = this.openingRound;
     // The play state does not name the burier; keep the one the exchange phase
     // recorded, and fall back to the landlord when joining mid-game.
     if (R.burier < 0) R.burier = R.landlord;
