@@ -92,7 +92,9 @@ const send = (ws: WebSocket, action: unknown) =>
 const describeE2E = RUN ? describe : describe.skip;
 
 describeE2E("shengjiBot runner E2E", () => {
-  jest.setTimeout(6 * 60 * 1000);
+  // Four node runners infer every move in pure JS, so a full game takes
+  // several minutes; the budget below is deliberately generous.
+  jest.setTimeout(12 * 60 * 1000);
 
   it("plays a full game with all-browser AI slots", async () => {
     // The watched slot and its three opponents, all built-in browser models.
@@ -162,7 +164,7 @@ describeE2E("shengjiBot runner E2E", () => {
     // whose trick's last played_cards entry is the bot.
     const phases = new Set<string>();
     let gameFinished = false;
-    const deadline = Date.now() + 3 * 60 * 1000;
+    const deadline = Date.now() + 8 * 60 * 1000;
     let seenStates = 0;
     const countBotPlays = (): number => {
       let n = 0;
@@ -197,9 +199,9 @@ describeE2E("shengjiBot runner E2E", () => {
           );
           return total === 0;
         });
-        const trickEmpty =
-          play.trick.played_cards.length === 0 &&
-          play.trick.player_queue.length === 0;
+        // A finished game keeps a stale player_queue, so only the played
+        // cards and the empty hands identify the end.
+        const trickEmpty = play.trick.played_cards.length === 0;
         if (allEmpty && trickEmpty) {
           gameFinished = true;
           break;

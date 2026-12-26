@@ -787,7 +787,13 @@ export class SlotRunner {
     // Act.
     if (state.trick.player_queue.length > 0) {
       if (state.trick.player_queue[0] === this.myId) {
+        // A finished game keeps a stale queue, and a seat with no cards has
+        // no legal play; policies may also return nothing for such a seat.
+        // Guessing here would throw inside the websocket handler and silently
+        // stop the runner, so stand down instead.
+        if (R.hn[this.mySeat] === 0) return;
         const cards = this.policy.choosePlay(R, this.mySeat);
+        if (!cards || cards.length === 0) return;
         this.sendAction({ PlayCards: cards.map(cardIdToChar) }, "play");
       }
       return;
