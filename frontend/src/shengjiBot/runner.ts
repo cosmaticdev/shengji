@@ -21,6 +21,7 @@ import {
   rankStringToInt,
   computeTrick,
   applyPlayTrackers,
+  computeDeck,
 } from "./round";
 import {
   Format,
@@ -29,7 +30,14 @@ import {
   Trump,
   cardPoints,
   NCARD,
+  MAXN,
 } from "./rules";
+import {
+  HouseSettings,
+  computeScale,
+  houseFromSettings,
+  policyFromHouse,
+} from "./house";
 import {
   choosePlay,
   chooseBid,
@@ -369,7 +377,59 @@ export class SlotRunner {
     R.n = propagated.players.length;
     R.d = numDecks;
     R.ncards = NCARD * numDecks;
+    this.syncHouse(R, propagated, numDecks);
     return R;
+  }
+
+  /**
+   * Populates the format-5 foundation fields from the server's propagated
+   * settings: the house rules, the scale they imply, the decks they deal and
+   * each seat's rank. Called on every state, so a settings change mid-game is
+   * picked up. The deck is rebuilt again by the phase handlers once they have
+   * read the landlord, because _make_deck's kitty evening depends on it.
+   */
+  private syncHouse(
+    R: RoundView,
+    propagated: Propagated,
+    numDecks: number,
+  ): void {
+    const settings = propagated as unknown as HouseSettings;
+    R.H = houseFromSettings(settings, numDecks);
+    R.S = computeScale(R.H, numDecks);
+    // The online game lets a bid be repeated endlessly (game.pyx sets loose).
+    R.loose = true;
+    for (let s = 0; s < R.n && s < MAXN; s++) {
+      R.ranks[s] = this.seatRank(propagated.players[s]?.level, R.rank);
+    }
+    this.syncDeck(R);
+  }
+
+  /** A seat's rank from its level string, falling back to the round's rank. */
+  private seatRank(level: unknown, fallback: number): number {
+    if (typeof level !== "string") return fallback;
+    try {
+      return rankStringToInt(level);
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** Rebuilds copies/ncards/total from the house, as game.pyx's _make_deck. */
+  private syncDeck(R: RoundView): void {
+    const shape = computeDeck(R.H, R.d, R.n, R.ranks, R.landlord);
+    if (!shape) {
+      // The house does not fit this table; fall back to full decks rather than
+      // leave stale counts in the view the encoders read.
+      R.copies.fill(R.d);
+      R.ncards = NCARD * R.d;
+      let total = 0;
+      for (let c = 0; c < NCARD; c++) total += R.copies[c] * cardPoints(c);
+      R.total = total;
+      return;
+    }
+    R.copies = shape.copies;
+    R.ncards = shape.ncards;
+    R.total = shape.total;
   }
 
   private onInitialize(propagated: Propagated): void {
@@ -424,15 +484,17 @@ export class SlotRunner {
     R.phase = "draw";
     const level = state.level ?? this.players[this.mySeat]?.level ?? "2";
     R.rank = rankStringToInt(level);
-    R.T = new Trump(R.rank, -1);
+    R.T = new Trump(R.rank, -1, policyFromHouse(R.H));
     R.ksize = state.kitty.length;
-    R.drawn = R.ncards - R.ksize - state.deck.length;
     R.turn = state.position; // index into players
     R.landlord =
       state.propagated.landlord === null
         ? -1
         : this.players.findIndex((p) => p.id === state.propagated.landlord);
     R.openSeat = R.landlord < 0;
+    // The landlord is known now, so the deck can be rebuilt with it.
+    this.syncDeck(R);
+    R.drawn = R.ncards - R.ksize - state.deck.length;
     this.updateHands(R, state.hands.hands);
     this.applyBids(R, state.bids);
 
@@ -521,7 +583,7 @@ export class SlotRunner {
     );
     const { rank, suit } = parseTrump(state.trump);
     R.rank = rank;
-    R.T = new Trump(rank, suit);
+    R.T = new Trump(rank, suit, policyFromHouse(R.H));
     R.landlord = this.players.findIndex((p) => p.id === state.landlord);
     R.openSeat = false;
     R.ksize = state.kitty_size;
@@ -530,7 +592,11 @@ export class SlotRunner {
     const exchangerSeat = this.players.findIndex(
       (p) => p.id === state.exchanger,
     );
+    // Whoever holds the kitty buries it; after a theft that is not the landlord.
+    if (exchangerSeat >= 0) R.burier = exchangerSeat;
+    else if (R.burier < 0) R.burier = R.landlord;
     R.turn = state.finalized ? R.landlord : exchangerSeat;
+    this.syncDeck(R);
     R.drawn = R.ncards - R.ksize;
     this.updateHands(R, state.hands.hands);
     // The kitty is visible to the landlord; others see redactions.
@@ -605,10 +671,15 @@ export class SlotRunner {
     const { rank, suit } = parseTrump(state.trump);
     R.phase = "play";
     R.rank = rank;
-    R.T = new Trump(rank, suit);
+    R.T = new Trump(rank, suit, policyFromHouse(R.H));
     R.landlord = this.players.findIndex((p) => p.id === state.landlord);
+    R.openSeat = false;
+    // The play state does not name the burier; keep the one the exchange phase
+    // recorded, and fall back to the landlord when joining mid-game.
+    if (R.burier < 0) R.burier = R.landlord;
     R.ksize = state.kitty.length;
     R.buried = state.kitty.length;
+    this.syncDeck(R);
     R.drawn = R.ncards - R.ksize;
     this.updateHands(R, state.hands.hands);
     // Kitty (landlord only).

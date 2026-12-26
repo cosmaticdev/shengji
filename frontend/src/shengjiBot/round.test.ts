@@ -1,74 +1,153 @@
-import * as fs from "fs";
-import * as path from "path";
-
 import {
   roundFromFlatState,
   attackPoints,
   emptyRoundView,
+  computeDeck,
   FlatState,
+  PLAY_STATE,
+  PLAY_ACTION,
+  SETUP_DIM,
+  PLAY_STATE_3,
+  PLAY_STATE_4,
+  PLAY_ACTION_3,
+  PLAY_ACTION_4,
+  SETUP_DIM_3,
+  SETUP_DIM_4,
 } from "./round";
-import { NCARD, MAXN, Trump } from "./rules";
+import {
+  NCARD,
+  MAXN,
+  Trump,
+  cardPoints,
+  formatFromPlay,
+  emptyFormat,
+} from "./rules";
 import {
   computeScale,
   defaultHouseRules,
   defaultPolicy,
   houseFromSettings,
+  policyFromHouse,
 } from "./house";
+import { loadEngine5 } from "./testutil";
 
-// Temporary construction check: compares RoundView summaries against the
-// Python engine's table state for every ground-truth position.
-const gt = JSON.parse(
-  fs.readFileSync(
-    path.join(__dirname, "testdata", "ground_truth.json"),
-    "utf-8",
-  ),
-) as { play_positions: FlatState[]; midgame_positions: FlatState[] };
+/**
+ * roundFromFlatState rebuilds a RoundView from the flat state the NEW engine
+ * dumped for each play position (testdata/format5_engine.json). Every field the
+ * flat state records is compared; the cumulative trackers (seen, by, voids,
+ * nopair) are covered indirectly by moves5.test.ts and features5.test.ts, which
+ * read them and match the engine byte for byte.
+ */
+describe("roundFromFlatState against the NEW engine's flat states", () => {
+  const positions = loadEngine5();
 
-const pySummary = JSON.parse(
-  fs.readFileSync("C:/Users/cael/Desktop/gt_summary_python.json", "utf-8"),
-) as Record<
-  string,
-  {
-    turn: number;
-    trick: [number, number[]][];
-    trick_winner: number;
-    points: number[];
-    phase: string;
-    hand_sizes: number[];
-    attack_points: number;
-    teams: (string | null)[];
-  }
->;
-
-describe("roundFromFlatState construction", () => {
-  it("matches the Python table state for every position", () => {
-    const positions = [
-      ...gt.play_positions.map((p) => ({
-        ...p,
-        id: (p as { id?: string }).id,
-      })),
-      ...gt.midgame_positions.map((p) => ({
-        ...p,
-        id: (p as { id?: string }).id,
-      })),
-    ];
+  it("reproduces every recorded field for all positions", () => {
+    const failures: string[] = [];
     for (const pos of positions) {
-      const id = (pos as unknown as { id: string }).id;
-      const R = roundFromFlatState(pos as unknown as FlatState);
-      const py = pySummary[id];
-      expect(R.turn).toBe(py.turn);
-      expect(R.winner).toBe(py.trick_winner);
-      expect(R.phase).toBe(py.phase);
-      expect(R.pts.slice(0, R.n)).toEqual(py.points);
-      expect(R.hn.slice(0, R.n)).toEqual(py.hand_sizes);
-      expect(attackPoints(R)).toBe(py.attack_points);
-      const teams = Array.from(R.team.slice(0, R.n)).map((t) =>
-        t === 1 ? "defend" : t === 0 ? "attack" : null,
+      const flat = pos.flat;
+      const R = roundFromFlatState(flat);
+      const bad = (field: string, expected: unknown, actual: unknown): void => {
+        if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+          failures.push(
+            `${pos.id} ${field}: expected ${JSON.stringify(expected)} ` +
+              `actual ${JSON.stringify(actual)}`,
+          );
+        }
+      };
+      bad("n", flat.players, R.n);
+      bad("d", flat.decks, R.d);
+      bad("ff", flat.finding_friends, R.ff);
+      bad("phase", flat.phase, R.phase);
+      bad("rank", flat.rank, R.rank);
+      bad("landlord", flat.landlord, R.landlord);
+      bad("openSeat", flat.landlord < 0, R.openSeat);
+      bad("turn", flat.turn, R.turn);
+      bad("ksize", flat.kitty_size, R.ksize);
+      bad("buried", flat.kitty.length, R.buried);
+      bad("drawn", flat.drawn, R.drawn);
+      bad("burier", flat.burier, R.burier);
+      bad("loose", flat.loose, R.loose);
+      bad("ranks", flat.ranks, R.ranks.slice(0, flat.players));
+      bad("total", flat.total, R.total);
+      bad("copies", flat.copies, Array.from(R.copies));
+      bad(
+        "ncards",
+        (flat.copies ?? []).reduce((a, b) => a + b, 0),
+        R.ncards,
       );
-      expect(teams).toEqual(py.teams);
-      // leader of the fresh trick is the trick winner
-      expect(R.leader).toBe(py.trick_winner);
-      expect(R.played).toBe(0);
+      bad("house", flat.house, R.H);
+      bad("scale", computeScale(flat.house ?? R.H, flat.decks), R.S);
+      bad("policy", policyFromHouse(flat.house ?? R.H), R.T.P);
+      bad("trump rank", flat.rank, R.T.rank);
+      bad("trump suit", flat.trump_suit ?? -1, R.T.suit);
+      bad("points", flat.points, R.pts.slice(0, R.n));
+      bad(
+        "teams",
+        flat.teams.map((t) => (t === "defend" ? 1 : t === "attack" ? 0 : -1)),
+        Array.from(R.team.slice(0, R.n)),
+      );
+      bad(
+        "hand sizes",
+        flat.hands.map((h) => h.length),
+        R.hn.slice(0, R.n),
+      );
+      for (let s = 0; s < R.n; s++) {
+        const counts = new Array(NCARD).fill(0);
+        for (const c of flat.hands[s]) counts[c] += 1;
+        bad(`hand[${s}]`, counts, Array.from(R.hand[s]));
+      }
+      const kitty = new Array(NCARD).fill(0);
+      for (const c of flat.kitty) kitty[c] += 1;
+      bad("kitty", kitty, Array.from(R.kitty));
+      bad("played", flat.trick.length, R.played);
+      if (flat.trick.length > 0) {
+        bad("leader", flat.trick[0][0], R.leader);
+        const lead = emptyFormat();
+        formatFromPlay(R.T, flat.trick[0][1], lead);
+        bad("lead", lead, R.lead);
+        let tpts = 0;
+        for (const [, cards] of flat.trick) {
+          for (const c of cards) tpts += cardPoints(c);
+        }
+        bad("tpts", tpts, R.tpts);
+      }
+      // Every card the engine saw is seen here too.
+      const seen = new Array(NCARD).fill(0);
+      for (const [, cards] of [...(flat.history ?? []), ...flat.trick]) {
+        for (const c of cards) seen[c] += 1;
+      }
+      bad("seen", seen, Array.from(R.seen));
+      // Points captured by the attacking team.
+      let attack = 0;
+      for (let s = 0; s < R.n; s++) {
+        if (R.team[s] === 0) attack += flat.points[s] ?? 0;
+      }
+      bad("attackPoints", attack, attackPoints(R));
+    }
+    if (failures.length) console.log(failures.slice(0, 15).join("\n"));
+    expect(failures).toEqual([]);
+  }, 300000);
+
+  it("derives the same deck computeDeck does when no copies are recorded", () => {
+    for (const pos of positions) {
+      const flat = pos.flat;
+      if (!flat.house || !flat.ranks) continue;
+      const shape = computeDeck(
+        flat.house,
+        flat.decks,
+        flat.players,
+        flat.ranks,
+        flat.landlord,
+      );
+      if (!shape) continue;
+      const R = roundFromFlatState({
+        ...flat,
+        copies: undefined,
+        total: undefined,
+      });
+      expect(Array.from(R.copies)).toEqual(Array.from(shape.copies));
+      expect(R.ncards).toBe(shape.ncards);
+      expect(R.total).toBe(shape.total);
     }
   });
 });
@@ -189,5 +268,17 @@ describe("format-5 foundation fields", () => {
     const T = new Trump(9, 2, P);
     expect(T.P).toEqual(P);
     expect(T.P).not.toBe(P);
+  });
+
+  it("carries the format-5 encoder dimensions", () => {
+    expect(PLAY_STATE_3).toBe(1352);
+    expect(PLAY_ACTION_3).toBe(204);
+    expect(SETUP_DIM_3).toBe(433);
+    expect(PLAY_STATE_4).toBe(1484);
+    expect(PLAY_ACTION_4).toBe(262);
+    expect(SETUP_DIM_4).toBe(515);
+    expect(PLAY_STATE).toBe(1730);
+    expect(PLAY_ACTION).toBe(270);
+    expect(SETUP_DIM).toBe(695);
   });
 });
