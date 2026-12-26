@@ -1,10 +1,8 @@
 /**
  * Browser runner for Shengji-Bot models: takes over an AI slot over the game
  * websocket and plays it live, entirely in the host's browser. The server
- * only stores and serves the model file; every decision happens here.
- *
- * The runner mirrors the phase flow of the server's own AI driver
- * (core/src/ai.rs) so it interoperates with preset AIs and external agents.
+ * only stores the slot's model id; every decision happens here. External
+ * slots are driven by their own agents over the same websocket.
  * One RoundView persists across the whole game; each state updates the
  * authoritative fields in place while the cumulative card-memory trackers
  * (seen, by, known, voids, nopair) are applied incrementally.
@@ -794,8 +792,7 @@ export class SlotRunner {
       }
       return;
     }
-    // Trick complete: the first browser-run AI slot in player order ends it
-    // (preset slots are ended by the server's own driver).
+    // Trick complete: the first browser-run AI slot in player order ends it.
     if (this.isFirstBrowserAiSlot()) {
       this.sendActionSlow("EndTrick");
     }
@@ -904,16 +901,12 @@ export class SlotRunner {
 
   /**
    * Whether this runner's slot is the first browser-run AI slot in player
-   * order (preset slots are ended by the server's own driver; external slots
-   * by their own agents).
+   * order (external slots are ended by their own agents).
    */
   private isFirstBrowserAiSlot(): boolean {
     for (const p of this.players) {
       if (!p.ai) continue;
       const ai = p.ai as Record<string, unknown> | string;
-      if (typeof ai === "object" && ai !== null && "Preset" in (ai as object)) {
-        return false; // the server driver ends tricks for preset slots
-      }
       if (
         typeof ai === "object" &&
         ai !== null &&
@@ -921,7 +914,8 @@ export class SlotRunner {
       ) {
         return p.id === this.myId;
       }
-      // External slot: its own agent is responsible; keep looking.
+      // Any other slot (an external agent, or a legacy preset from an old
+      // state dump): not this runner's responsibility; keep looking.
     }
     return false;
   }
