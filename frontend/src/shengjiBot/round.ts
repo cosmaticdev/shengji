@@ -22,7 +22,16 @@ import {
   cloneFormat,
   suitCounts,
   MAXI,
+  MAXN,
 } from "./rules";
+import {
+  HouseRules,
+  HouseSettings,
+  Scale,
+  computeScale,
+  houseFromSettings,
+  policyFromHouse,
+} from "./house";
 
 export const ONE = 100;
 export const SLOTS = 58;
@@ -33,7 +42,7 @@ export const SETUP_DIM = 433;
 export const HOLDERS = MEMORY + 1;
 export const BELIEF = SLOTS * HOLDERS;
 
-export type Phase = "draw" | "bury" | "call" | "play" | "done";
+export type Phase = "draw" | "bury" | "call" | "play" | "done" | "steal";
 
 export interface Bid {
   seat: number; // -1 when nobody has bid
@@ -42,18 +51,32 @@ export interface Bid {
 }
 
 export interface RoundView {
+  /** House rules in absolute values (house.py's HouseRules model). */
+  H: HouseRules;
+  /** How points turn into levels, derived from H and d. */
+  S: Scale;
   n: number; // players
   d: number; // decks
   ff: boolean; // finding friends
   phase: Phase;
   rank: number; // 0 (two) .. 12 (ace)
+  /** Per-seat rank while there is no landlord (open-seat bidding). */
+  ranks: number[];
   landlord: number; // -1 until settled
   openSeat: boolean;
+  /** Who buried the kitty last: the landlord unless it was stolen. */
+  burier: number;
   turn: number;
   ncards: number;
   drawn: number;
   ksize: number;
   buried: number;
+  /** Total card points in the decks. */
+  total: number;
+  /** Per-card copy count in the decks; may be fewer than d for some cards. */
+  copies: Uint8Array;
+  /** Allow repeating a bid endlessly, as the online game does. */
+  loose: boolean;
   T: Trump;
   bid: Bid;
   /** Card counts per seat; in live play only the viewing seat is filled. */
@@ -84,56 +107,78 @@ export interface RoundView {
   plays: number[][];
 }
 
+/** A fresh per-seat list of played-card lists, MAXN long. */
+function emptyPlays(): number[][] {
+  return Array.from({ length: MAXN }, () => []);
+}
+
+/** Total card points in decks with these per-card copy counts. */
+function deckPoints(copies: Uint8Array): number {
+  let total = 0;
+  for (let c = 0; c < NCARD; c++) total += copies[c] * cardPoints(c);
+  return total;
+}
+
 export function emptyRoundView(): RoundView {
   const hand: Uint8Array[] = [];
   const by: Uint8Array[] = [];
   const known: Uint8Array[] = [];
   const voids: Int8Array[] = [];
   const nopair: Int8Array[] = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < MAXN; i++) {
     hand.push(new Uint8Array(NCARD));
     by.push(new Uint8Array(NCARD));
     known.push(new Uint8Array(NCARD));
     voids.push(new Int8Array(NES));
     nopair.push(new Int8Array(NES));
   }
+  const d = 2;
+  const H = houseFromSettings({});
+  const copies = new Uint8Array(NCARD).fill(d);
   return {
+    H,
+    S: computeScale(H, d),
     n: 4,
-    d: 2,
+    d,
     ff: false,
     phase: "play",
     rank: 0,
+    ranks: new Array(MAXN).fill(0),
     landlord: -1,
     openSeat: false,
+    burier: -1,
     turn: 0,
     ncards: 108,
     drawn: 0,
     ksize: 0,
     buried: 0,
-    T: new Trump(0, -1),
+    total: deckPoints(copies),
+    copies,
+    loose: true,
+    T: new Trump(0, -1, policyFromHouse(H)),
     bid: { seat: -1, card: 0, count: 0 },
     hand,
-    hn: [0, 0, 0, 0, 0, 0, 0, 0],
+    hn: new Array(MAXN).fill(0),
     kitty: new Uint8Array(NCARD),
     seen: new Uint8Array(NCARD),
     by,
     known,
     voids,
     nopair,
-    team: new Int8Array(8).fill(-1),
+    team: new Int8Array(MAXN).fill(-1),
     nf: 0,
     called: 0,
     fcard: [],
     fskip: [],
     fseat: [],
-    pts: [0, 0, 0, 0, 0, 0, 0, 0],
+    pts: new Array(MAXN).fill(0),
     leader: 0,
     played: 0,
     winner: 0,
     tpts: 0,
     lead: emptyFormat(),
     win: emptyFormat(),
-    plays: [[], [], [], [], [], [], [], []],
+    plays: emptyPlays(),
   };
 }
 
@@ -303,7 +348,7 @@ function noteFollow(
  * not touched.
  */
 export function computeTrick(R: RoundView, trick: [number, number[]][]): void {
-  R.plays = [[], [], [], [], [], [], [], []];
+  R.plays = emptyPlays();
   R.played = 0;
   R.tpts = 0;
   R.lead = emptyFormat();
@@ -404,7 +449,7 @@ function endTrick(R: RoundView): void {
   R.turn = R.winner;
   R.played = 0;
   R.tpts = 0;
-  R.plays = [[], [], [], [], [], [], [], []];
+  R.plays = emptyPlays();
 }
 
 /** Cards that could still be in another hand, as far as this tier can tell. */
@@ -473,6 +518,20 @@ export interface FlatState {
   history?: [number, number[]][];
   drawn?: number;
   bid_no?: number;
+  /** House rules in absolute values; takes precedence over `settings`. */
+  house?: HouseRules;
+  /** Server propagated settings to derive the house rules from. */
+  settings?: HouseSettings;
+  /** Per-card copy counts in the decks; defaults to `decks` for every card. */
+  copies?: number[];
+  /** Who buried the kitty last; defaults to the landlord. */
+  burier?: number;
+  /** Per-seat ranks; defaults to `rank` for every seat. */
+  ranks?: number[];
+  /** Total card points in the decks; defaults to the copies' point sum. */
+  total?: number;
+  /** Allow repeating a bid endlessly; defaults to true. */
+  loose?: boolean;
 }
 
 /**
@@ -495,8 +554,32 @@ export function roundFromFlatState(flat: FlatState): RoundView {
   R.ncards = NCARD * flat.decks;
   R.ksize = flat.kitty_size;
   R.buried = flat.kitty.length;
+  // Format-5 foundation fields: house rules, scale, deck composition.
+  R.H = flat.house ?? houseFromSettings(flat.settings ?? {}, flat.decks);
+  R.S = computeScale(R.H, R.d);
+  R.copies.fill(R.d);
+  if (flat.copies) {
+    let ncards = 0;
+    for (let c = 0; c < NCARD; c++) {
+      R.copies[c] = flat.copies[c] ?? R.d;
+      ncards += R.copies[c];
+    }
+    R.ncards = ncards;
+  }
+  R.total = flat.total ?? deckPoints(R.copies);
+  R.burier = flat.burier ?? R.landlord;
+  if (flat.ranks) {
+    for (let s = 0; s < MAXN; s++) R.ranks[s] = flat.ranks[s] ?? R.rank;
+  } else {
+    R.ranks.fill(R.rank);
+  }
+  R.loose = flat.loose ?? true;
   R.drawn = flat.drawn ?? R.ncards - R.ksize;
-  R.T = new Trump(flat.rank, flat.trump_suit === null ? -1 : flat.trump_suit);
+  R.T = new Trump(
+    flat.rank,
+    flat.trump_suit === null ? -1 : flat.trump_suit,
+    policyFromHouse(R.H),
+  );
   if (flat.top_bid) {
     R.bid = {
       seat: flat.top_bid[0],

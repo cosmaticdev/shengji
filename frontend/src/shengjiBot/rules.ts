@@ -8,13 +8,15 @@
  * big joker.
  */
 
+import { Policy, defaultPolicy } from "./house";
+
 export const NCARD = 54;
 export const SMALL_JOKER = 52;
 export const BIG_JOKER = 53;
 export const TRUMP = 4; // effective-suit index of the trump suit
 export const NES = 5; // number of effective suits
-export const MAXD = 4; // decks
-export const MAXN = 8; // players
+export const MAXD = 16; // decks
+export const MAXN = 16; // players
 export const MAXP = 64; // cards in one play
 export const MAXU = 32; // units in one play
 export const MAXI = 18; // distinct cards in one effective suit
@@ -49,6 +51,8 @@ export function cloneFormat(f: Format): Format {
 
 /** Trump declaration: effective suit, strength and tractor successors per card. */
 export class Trump {
+  /** Trick rules this trump was built with (a copy of the house's Policy). */
+  P: Policy = defaultPolicy();
   rank = 0;
   suit = -1; // 0..3, or -1 for no-trump
   es = new Int8Array(NCARD); // effective suit of each card
@@ -63,6 +67,7 @@ export class Trump {
   constructor(
     rank: number,
     suit: number, // -1 for no-trump
+    policy?: Policy,
   ) {
     if (!Number.isInteger(rank) || rank < 0 || rank >= 13) {
       throw new Error("rank must be 0..12");
@@ -72,6 +77,7 @@ export class Trump {
     }
     this.rank = rank;
     this.suit = suit;
+    if (policy) this.P = { ...policy };
     for (let e = 0; e < NES; e++) {
       this.order.push(new Int8Array(MAXI));
       this.opos.push(new Int8Array(MAXI));
