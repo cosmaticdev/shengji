@@ -196,6 +196,8 @@ export interface RunnerOptions {
 }
 
 const SLOW_ACTION_DELAY_MS = 2000;
+/** Pause between the bot deciding on a play and making it. */
+const MOVE_DELAY_MS = 1500;
 
 interface FriendInfo {
   card: string;
@@ -244,6 +246,8 @@ export class SlotRunner {
   private prevBidCount = 0;
   private lastActionAt = 0;
   private pendingAction: ReturnType<typeof setTimeout> | null = null;
+  /** A decided play waiting out the move delay; cancelled by fresh states. */
+  private pendingDecision: ReturnType<typeof setTimeout> | null = null;
   /** Kind of the last action sent, for error recovery. */
   private lastActionKind: "play" | "bid" | "bury" | "other" = "other";
   /** Set when the server rejected a bid; stop bidding for this game. */
@@ -301,6 +305,10 @@ export class SlotRunner {
       clearTimeout(this.pendingAction);
       this.pendingAction = null;
     }
+    if (this.pendingDecision) {
+      clearTimeout(this.pendingDecision);
+      this.pendingDecision = null;
+    }
     if (this.ws) {
       try {
         this.ws.close();
@@ -333,6 +341,12 @@ export class SlotRunner {
       return;
     }
     if (!msg.State) return;
+    // A fresh state invalidates a pending decision: the situation changed,
+    // so re-decide on the new state rather than sending a stale play.
+    if (this.pendingDecision) {
+      clearTimeout(this.pendingDecision);
+      this.pendingDecision = null;
+    }
     // A fresh state means the previous action (if any) was accepted.
     this.fallbackRetries = 0;
     const state = msg.State.state;
@@ -794,7 +808,7 @@ export class SlotRunner {
         if (R.hn[this.mySeat] === 0) return;
         const cards = this.policy.choosePlay(R, this.mySeat);
         if (!cards || cards.length === 0) return;
-        this.sendAction({ PlayCards: cards.map(cardIdToChar) }, "play");
+        this.sendPlayDelayed(cards);
       }
       return;
     }
@@ -980,6 +994,20 @@ export class SlotRunner {
     // arrive within the window (states only arrive on actions).
     this.lastActionAt = Date.now();
     this.ws.send(JSON.stringify({ Action: action }));
+  }
+
+  /**
+   * Sends a decided play after the move delay, so the bot pauses between
+   * deciding and acting. A fresh state cancels the pending play (see
+   * onMessage): the situation changed, so the bot re-decides on the new
+   * state instead of sending a stale action.
+   */
+  private sendPlayDelayed(cards: number[]): void {
+    if (this.stopped || this.pendingDecision) return;
+    this.pendingDecision = setTimeout(() => {
+      this.pendingDecision = null;
+      this.sendAction({ PlayCards: cards.map(cardIdToChar) }, "play");
+    }, MOVE_DELAY_MS);
   }
 
   /** Sends an action after the slow-action delay, mirroring the AI driver. */

@@ -90,26 +90,22 @@ interface RunningSlot {
   playerId: number;
   name: string;
   runner: SlotRunner | null;
-  status: string;
-  lastLog: string;
 }
 
 /**
- * Runs browser-model AI slots (the built-in Shengji-Bot levels, uploaded
- * .npz networks, and uploaded weights) in this tab. Uploaded model files are
- * stored only in this browser's IndexedDB, never on the server; every
- * decision happens here.
+ * Drives the browser-model AI slots of the current room from this tab: the
+ * built-in Shengji-Bot levels, uploaded .npz networks, and uploaded weights.
+ * Uploaded model files are stored only in this browser's IndexedDB, never on
+ * the server; every decision happens here.
  *
- * To avoid two humans in one room both driving the same slot, runners only
- * start when the local user is an observer or the first human player in turn
- * order. The panel shows what is running and allows stopping it.
+ * Renders nothing — there is no status UI. To avoid two humans in one room
+ * both driving the same slot, runners only start when the local user is an
+ * observer or the first human player in turn order; keep this tab open while
+ * playing.
  */
 const AiRunnerManager = (): JSX.Element | null => {
   const { state } = React.useContext(AppStateContext);
-  const [slots, setSlots] = React.useState<RunningSlot[]>([]);
-  const [enabled, setEnabled] = React.useState<boolean>(true);
   const runnersRef = React.useRef<Map<number, RunningSlot>>(new Map());
-  const [tick, setTick] = React.useState<number>(0);
 
   const propagated = propagatedOf(state.gameState);
   const players = propagated?.players ?? [];
@@ -123,7 +119,7 @@ const AiRunnerManager = (): JSX.Element | null => {
   const firstHuman = players.find((p) => p.ai === null || p.ai === undefined);
   const amObserver = !players.some((p) => p.name === myName);
   const amFirstHuman = firstHuman !== undefined && firstHuman.name === myName;
-  const shouldDrive = enabled && (amObserver || amFirstHuman);
+  const shouldDrive = amObserver || amFirstHuman;
 
   React.useEffect(() => {
     const runners = runnersRef.current;
@@ -155,13 +151,9 @@ const AiRunnerManager = (): JSX.Element | null => {
         playerId,
         name: info.name,
         runner: null,
-        status: "loading model",
-        lastLog: "",
       };
       runners.set(playerId, placeholder);
-      setTick((t) => t + 1);
-      const loadPolicy: Promise<SlotPolicy> = loadSlotPolicy(info.ref);
-      loadPolicy
+      loadSlotPolicy(info.ref)
         .then((policy) => {
           const existing = runners.get(playerId);
           if (existing === undefined) {
@@ -172,36 +164,17 @@ const AiRunnerManager = (): JSX.Element | null => {
             roomName: state.roomName,
             playerName: info.name,
             policy,
-            onLog: (m) => {
-              const cur = runners.get(playerId);
-              if (cur) {
-                cur.lastLog = m;
-                setTick((t) => t + 1);
-              }
-            },
-            onStatus: (s) => {
-              const cur = runners.get(playerId);
-              if (cur) {
-                cur.status = s;
-                setTick((t) => t + 1);
-              }
-            },
           });
           existing.runner = runner;
-          existing.status = "starting";
           runner.start();
-          setTick((t) => t + 1);
         })
         .catch((e) => {
-          const cur = runners.get(playerId);
-          if (cur) {
-            cur.status = `error: ${(e as Error).message}`;
-            setTick((t) => t + 1);
-          }
+          // Keep the placeholder so a broken slot is not retried on every
+          // state; the console carries the diagnosis now that there is no UI.
+          console.error(`AI runner for ${info.name} failed to start`, e);
         });
     }
-    setSlots(Array.from(runners.values()));
-  }, [state.gameState, shouldDrive, state.roomName, tick]);
+  }, [state.gameState, shouldDrive, state.roomName]);
 
   React.useEffect(() => {
     const runners = runnersRef.current;
@@ -213,60 +186,7 @@ const AiRunnerManager = (): JSX.Element | null => {
     };
   }, []);
 
-  if (browserSlots.length === 0 && slots.length === 0) {
-    return null;
-  }
-
-  return (
-    <div
-      style={{
-        position: "fixed",
-        bottom: "8px",
-        right: "8px",
-        zIndex: 1000,
-        background: "rgba(0, 0, 0, 0.75)",
-        color: "#eee",
-        padding: "8px 12px",
-        borderRadius: "6px",
-        fontSize: "12px",
-        maxWidth: "360px",
-      }}
-    >
-      <div>
-        <b>Browser AI runner</b>{" "}
-        <button
-          className="normal"
-          style={{ fontSize: "11px", padding: "1px 6px" }}
-          onClick={() => setEnabled((e) => !e)}
-        >
-          {enabled ? "Disable in this tab" : "Enable in this tab"}
-        </button>
-      </div>
-      {!shouldDrive && enabled && (
-        <div style={{ color: "#fbbf24" }}>
-          Another player is driving the browser AI slots; this tab is idle.
-        </div>
-      )}
-      {slots.length === 0 && shouldDrive && (
-        <div>Loading browser AI models...</div>
-      )}
-      {slots.map((s) => (
-        <div key={s.playerId}>
-          {s.name}: {s.status}
-          {s.lastLog !== "" && (
-            <div style={{ color: "#9ca3af", fontSize: "11px" }}>
-              {s.lastLog}
-            </div>
-          )}
-        </div>
-      ))}
-      <div style={{ color: "#9ca3af", fontSize: "11px", marginTop: "4px" }}>
-        Built-in and custom models run locally in this tab, never on the server;
-        keep it open while playing. If several people are in the room, only one
-        tab should drive the slots.
-      </div>
-    </div>
-  );
+  return null;
 };
 
 export default AiRunnerManager;
