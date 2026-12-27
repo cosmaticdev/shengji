@@ -198,6 +198,12 @@ export interface RunnerOptions {
 const SLOW_ACTION_DELAY_MS = 2000;
 /** Pause between the bot deciding on a play and making it. */
 const MOVE_DELAY_MS = 1500;
+/**
+ * How long the draw phase may sit with an empty deck and no bids before the
+ * first browser-AI slot force-bids to break the deadlock (the server waits
+ * indefinitely otherwise). Mirrors the retired server-side AI driver.
+ */
+const FORCE_BID_STABLE_MS = 6000;
 
 interface FriendInfo {
   card: string;
@@ -248,6 +254,8 @@ export class SlotRunner {
   private pendingAction: ReturnType<typeof setTimeout> | null = null;
   /** A decided play waiting out the move delay; cancelled by fresh states. */
   private pendingDecision: ReturnType<typeof setTimeout> | null = null;
+  /** Timer for the no-bid deadlock breaker (see updateForceBidTimer). */
+  private forceBidTimer: ReturnType<typeof setTimeout> | null = null;
   /** Kind of the last action sent, for error recovery. */
   private lastActionKind: "play" | "bid" | "bury" | "other" = "other";
   /** Set when the server rejected a bid; stop bidding for this game. */
@@ -309,6 +317,7 @@ export class SlotRunner {
       clearTimeout(this.pendingDecision);
       this.pendingDecision = null;
     }
+    this.clearForceBidTimer();
     if (this.ws) {
       try {
         this.ws.close();
@@ -463,6 +472,7 @@ export class SlotRunner {
     this.syncPlayers(propagated);
     this.bidFailed = false;
     this.fallbackRetries = 0;
+    this.clearForceBidTimer();
     // A new game: reset all cumulative memory.
     this.viewStarted = false;
     this.openingRound = false;
@@ -534,11 +544,15 @@ export class SlotRunner {
     this.applyBids(R, state.bids);
 
     const deckEmpty = state.deck.length === 0;
-    if (!deckEmpty) {
-      if (state.position === this.mySeat) this.sendAction("DrawCard", "other");
+    // Draw when it is our turn; bidding is evaluated on the next state, once
+    // the drawn card is in hand.
+    if (!deckEmpty && state.position === this.mySeat) {
+      this.sendAction("DrawCard", "other");
       return;
     }
-    // Deck empty: bidding is open. Bid if the model wants to.
+    // Live bidding: on every draw state the model may bid with the cards it
+    // currently holds — including a card it just drew — or choose to pass
+    // (chooseBid returns null). Previously this only ran at deck-empty.
     const alreadyBid = state.bids.some((b) => b.id === this.myId);
     if (!alreadyBid && !state.autobid && !this.bidFailed) {
       const options = bidOptions(R, this.mySeat);
@@ -553,8 +567,13 @@ export class SlotRunner {
         }
       }
     }
+    if (!deckEmpty) {
+      this.updateForceBidTimer(state, false);
+      return;
+    }
     // Advance to the exchange phase if we are the landlord-to-be.
     if (this.landlordToBeSeat(state) === this.mySeat) {
+      this.updateForceBidTimer(state, false);
       this.sendActionSlow("PickUpKitty");
       return;
     }
@@ -564,8 +583,56 @@ export class SlotRunner {
       !state.autobid &&
       state.propagated.landlord === this.myId
     ) {
+      this.updateForceBidTimer(state, false);
       this.sendActionSlow("RevealCard");
+      return;
     }
+    // Deck empty, nobody bid, no landlord: the server waits indefinitely.
+    // Arm the deadlock breaker (only the first browser-AI slot acts).
+    this.updateForceBidTimer(state, true);
+  }
+
+  private clearForceBidTimer(): void {
+    if (this.forceBidTimer) {
+      clearTimeout(this.forceBidTimer);
+      this.forceBidTimer = null;
+    }
+  }
+
+  /**
+   * Arms or disarms the no-bid deadlock breaker. When the deck is empty and
+   * nobody has bid (and no landlord is set), the server waits forever; the
+   * first browser-AI slot in player order places a minimal bid after
+   * FORCE_BID_STABLE_MS. Any state that ends the deadlock disarms it.
+   */
+  private updateForceBidTimer(state: DrawState, arm: boolean): void {
+    const deadlock =
+      arm &&
+      state.deck.length === 0 &&
+      state.bids.length === 0 &&
+      !state.autobid &&
+      (state.propagated.landlord === null ||
+        state.propagated.landlord === undefined);
+    if (!deadlock) {
+      this.clearForceBidTimer();
+      return;
+    }
+    if (this.forceBidTimer || !this.isFirstBrowserAiSlot()) return;
+    this.forceBidTimer = setTimeout(() => {
+      this.forceBidTimer = null;
+      // Any state since arming would have disarmed the timer, so the
+      // deadlock still holds; just confirm we are still in the draw phase.
+      if (this.stopped || this.view.phase !== "draw") return;
+      const options = bidOptions(this.view, this.mySeat);
+      if (options.length === 0) return;
+      const o = options[0];
+      this.log(
+        "no bids after " +
+          FORCE_BID_STABLE_MS +
+          "ms; force-bidding to break the deadlock",
+      );
+      this.sendAction({ Bid: [cardIdToChar(o.card), o.count] }, "bid");
+    }, FORCE_BID_STABLE_MS);
   }
 
   private landlordToBeSeat(state: DrawState): number {
@@ -624,6 +691,7 @@ export class SlotRunner {
   private onExchange(state: ExchangeState): void {
     this.syncPlayers(state.propagated);
     if (this.myId === null || this.mySeat < 0) return;
+    this.clearForceBidTimer();
     const R = this.ensureView(
       state.propagated,
       state.num_decks,
@@ -710,6 +778,7 @@ export class SlotRunner {
   private onPlay(state: PlayState): void {
     this.syncPlayers(state.propagated);
     if (this.myId === null || this.mySeat < 0) return;
+    this.clearForceBidTimer();
     const R = this.ensureView(
       state.propagated,
       state.num_decks,
