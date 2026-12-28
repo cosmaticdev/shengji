@@ -1,0 +1,7 @@
+tunnel: 92be855b-38de-49f7-9c58-1349e0703b5d
+credentials-file: C:\Users\cael\.cloudflared\92be855b-38de-49f7-9c58-1349e0703b5d.json
+
+ingress:
+  - hostname: shengji.cael.me
+    service: http://localhost:3030
+  - service: http_status:404

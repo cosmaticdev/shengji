@@ -63,5 +63,5 @@ and both processes are running.
 
 - The server has no accounts: anyone with the link can create or join rooms,
   which is the intent for a public game site.
-- `stop-public.bat` kills ALL `cloudflared.exe` processes, including any other
-  tunnels you may run.
+- `stop-public.bat` stops only the shengji tunnel (matched by its config
+  path); other tunnels you run are left alone.
