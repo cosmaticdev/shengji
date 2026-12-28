@@ -117,6 +117,23 @@ export interface RoundView {
   pts: number[];
   /** Throw-penalty fines assessed against each seat (game.pyx's R.fines). */
   fines: number[];
+  /** Kitty cards everyone saw because nobody bid (game.pyx's R.turned). */
+  turned: Uint8Array;
+  /** Cards thrown away by a failed throw in the current trick (R.thrown). */
+  thrown: number;
+  /** Completed tricks (game.pyx's R.tricks). */
+  tricks: number;
+  /** 1 + winner when the last trick was won by a single rank jack, else 0 (R.jack). */
+  jack: number;
+  /** The round was finished early (game.pyx's R.early). */
+  early: boolean;
+  /** End-of-round scoring, computed at the round's end as game.pyx's _finish
+   * computes it (R.att, R.delta, R.defended, R.fallen, R.bonus). */
+  att: number;
+  delta: number;
+  defended: boolean;
+  fallen: boolean;
+  bonus: number;
   leader: number;
   played: number;
   winner: number;
@@ -297,6 +314,16 @@ export function emptyRoundView(): RoundView {
     fseat: [],
     pts: new Array(MAXN).fill(0),
     fines: new Array(MAXN).fill(0),
+    turned: new Uint8Array(NCARD),
+    thrown: 0,
+    tricks: 0,
+    jack: 0,
+    early: false,
+    att: 0,
+    delta: 0,
+    defended: false,
+    fallen: false,
+    bonus: 0,
     leader: 0,
     played: 0,
     winner: 0,
@@ -657,6 +684,25 @@ export interface FlatState {
   points: number[];
   /** Per-seat throw-penalty fines; defaults to zero. */
   fines?: number[];
+  /** Kitty cards everyone saw because nobody bid; defaults to none. */
+  turned?: number[];
+  /** Cards thrown away by a failed throw in the current trick. */
+  thrown?: number;
+  /** Completed tricks. */
+  tricks?: number;
+  /** 1 + winner when the last trick was won by a single rank jack, else 0. */
+  jack?: number;
+  /** The round was finished early. */
+  early?: boolean;
+  /** End-of-round scoring as _finish computes it; defaults to zero/false. */
+  att?: number;
+  delta?: number;
+  defended?: boolean;
+  fallen?: boolean;
+  bonus?: number;
+  /** Per-seat known-card counts as [card, count] pairs (game.pyx's R.known);
+   * defaults to none. Recorded so failed-throw fixtures can round-trip. */
+  known?: [number, number][][];
   hands: number[][];
   kitty: number[];
   trick: [number, number[]][];
@@ -768,6 +814,16 @@ export function roundFromFlatState(flat: FlatState): RoundView {
     R.fines[s] = flat.fines?.[s] ?? 0;
   }
   for (const c of flat.kitty) R.kitty[c] += 1;
+  for (const c of flat.turned ?? []) R.turned[c] += 1;
+  R.thrown = flat.thrown ?? 0;
+  R.tricks = flat.tricks ?? 0;
+  R.jack = flat.jack ?? 0;
+  R.early = flat.early ?? false;
+  R.att = flat.att ?? 0;
+  R.delta = flat.delta ?? 0;
+  R.defended = flat.defended ?? false;
+  R.fallen = flat.fallen ?? false;
+  R.bonus = flat.bonus ?? 0;
   if (flat.calls) {
     R.nf = flat.calls.length;
     R.called = flat.calls.length;
@@ -791,6 +847,11 @@ export function roundFromFlatState(flat: FlatState): RoundView {
   }
   // Current trick: recompute formats and apply trackers.
   computeTrick(R, flat.trick);
+  // Known-card counts are absolute current values (a failed throw marks cards
+  // known in a way history cannot replay), so they are applied after it.
+  for (let s = 0; s < R.n; s++) {
+    for (const [c, k] of flat.known?.[s] ?? []) R.known[s][c] = k;
+  }
   if (flat.trick.length === 0) {
     // A fresh trick is led by the winner of the previous one.
     R.leader = flat.trick_winner;
@@ -798,6 +859,79 @@ export function roundFromFlatState(flat: FlatState): RoundView {
   }
   R.turn = flat.turn;
   return R;
+}
+
+/**
+ * Deep copy of a RoundView for look-ahead search: sampled worlds and play-outs
+ * mutate everything per-seat and per-card, while the house rules (H), scale
+ * (S) and trump tables (T) are computed once and never mutated mid-round, so
+ * they are shared.
+ */
+export function cloneRoundView(R: RoundView): RoundView {
+  const copyFormat = (f: Format): Format => ({
+    suit: f.suit,
+    size: f.size,
+    nu: f.nu,
+    u: f.u.map((u) => ({ w: u.w, len: u.len, c: u.c.slice() })),
+  });
+  return {
+    H: R.H,
+    S: R.S,
+    T: R.T,
+    n: R.n,
+    d: R.d,
+    ff: R.ff,
+    phase: R.phase,
+    rank: R.rank,
+    ranks: R.ranks.slice(),
+    landlord: R.landlord,
+    openSeat: R.openSeat,
+    burier: R.burier,
+    turn: R.turn,
+    ncards: R.ncards,
+    drawn: R.drawn,
+    ksize: R.ksize,
+    buried: R.buried,
+    total: R.total,
+    copies: R.copies.slice(),
+    loose: R.loose,
+    bid: { seat: R.bid.seat, card: R.bid.card, count: R.bid.count },
+    bade: R.bade.slice(),
+    badeN: R.badeN.slice(),
+    hand: R.hand.map((h) => h.slice()),
+    hn: R.hn.slice(),
+    kitty: R.kitty.slice(),
+    seen: R.seen.slice(),
+    by: R.by.map((b) => b.slice()),
+    known: R.known.map((k) => k.slice()),
+    voids: R.voids.map((v) => v.slice()),
+    nopair: R.nopair.map((v) => v.slice()),
+    team: R.team.slice(),
+    nf: R.nf,
+    called: R.called,
+    fcard: R.fcard.slice(),
+    fskip: R.fskip.slice(),
+    fseat: R.fseat.slice(),
+    pts: R.pts.slice(),
+    fines: R.fines.slice(),
+    turned: R.turned.slice(),
+    thrown: R.thrown,
+    tricks: R.tricks,
+    jack: R.jack,
+    early: R.early,
+    att: R.att,
+    delta: R.delta,
+    defended: R.defended,
+    fallen: R.fallen,
+    bonus: R.bonus,
+    leader: R.leader,
+    played: R.played,
+    winner: R.winner,
+    tpts: R.tpts,
+    lead: copyFormat(R.lead),
+    win: copyFormat(R.win),
+    plays: R.plays.map((p) => p.slice()),
+  };
 }
 
 /** Re-exports for convenience of ported modules. */

@@ -42,6 +42,7 @@ import {
   chooseBury,
   chooseCall,
   bidOptions,
+  Rng,
 } from "./agent";
 
 // ------------------------------------------------------------- server state types
@@ -156,8 +157,11 @@ export interface SlotPolicy {
  */
 export function shengjiBotPolicy(model: ShengjiBotModel): SlotPolicy {
   const padded = padModelToCurrent(model);
+  // One RNG per policy (per slot per game) feeds the look-ahead search's world
+  // sampling, as the engine's Player holds one Rng across its decisions.
+  const rng = new Rng(Math.floor(Math.random() * 2 ** 31));
   return {
-    choosePlay: (R, seat) => choosePlay(R, padded, seat),
+    choosePlay: (R, seat) => choosePlay(R, padded, seat, 0, rng),
     chooseBid: (R, seat) => chooseBid(R, padded, seat),
     chooseBury: (R) => chooseBury(R, padded),
     chooseFriends: (R, remaining) => {

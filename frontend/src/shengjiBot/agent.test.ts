@@ -6,9 +6,11 @@
  * - rng: the splitmix64 Rng port matches raw rnd / rnd_unit / rnd_below
  *   streams exactly.
  * - play: choosePlay's chosen cards match the engine exactly on all 162
- *   format5_engine.json positions x 6 levels (tiers 1..5; level5/6 run
- *   network-only, as in the browser), and the ranked scores match within
- *   float summation-order tolerance.
+ *   format5_engine.json positions x 6 levels (tiers 1..5; level5/6 replay
+ *   network-only through choosePlay's search=false toggle, the engine's
+ *   Model.agent(search=False) — the browser's default path instead runs the
+ *   lite search of search.ts, covered by search.test.ts), and the ranked
+ *   scores match within float summation-order tolerance.
  * - old_play: old format-3 models, padded to the current format exactly as
  *   shengjiBotPolicy pads them, decide identically to the engine loading the
  *   same files (which zero-pads at load time).
@@ -215,7 +217,7 @@ describe("agent port vs NEW engine ground truth (format 5)", () => {
         }
         const R = roundFromFlatState(flat);
         const seat = flat.turn;
-        const chosen = choosePlay(R, model, seat);
+        const chosen = choosePlay(R, model, seat, 0, undefined, false);
         playChecked += 1;
         if (key(chosen) !== key(entry.choice)) {
           if (failures.length < 15) {
@@ -265,7 +267,7 @@ describe("agent port vs NEW engine ground truth (format 5)", () => {
           continue;
         }
         const R = roundFromFlatState(flat);
-        const chosen = choosePlay(R, model, flat.turn);
+        const chosen = choosePlay(R, model, flat.turn, 0, undefined, false);
         if (key(chosen) !== key(entry.choice)) {
           if (failures.length < 15) {
             failures.push(
@@ -403,7 +405,7 @@ describe("agent port vs NEW engine ground truth (format 5)", () => {
           const model = models.get(level);
           const expected = entry.decisions[level];
           if (!model || !expected) continue;
-          const chosen = choosePlay(R, model, seat);
+          const chosen = choosePlay(R, model, seat, 0, undefined, false);
           if (key(chosen) !== key(expected)) {
             failures.push(
               `${entry.id}/${level}: chose ${key(chosen)} expected ${key(expected)}`,
@@ -427,7 +429,7 @@ describe("agent port vs NEW engine ground truth (format 5)", () => {
         if (!flat) continue;
         const R = roundFromFlatState(flat);
         const rng = new Rng(entry.seed);
-        const chosen = choosePlay(R, model, flat.turn, entry.eps, rng);
+        const chosen = choosePlay(R, model, flat.turn, entry.eps, rng, false);
         epsChecked += 1;
         if (key(chosen) !== key(entry.choice)) {
           if (failures.length < 15) {
@@ -443,7 +445,7 @@ describe("agent port vs NEW engine ground truth (format 5)", () => {
           const flat = flatById.get(step.id);
           if (!flat) continue;
           const R = roundFromFlatState(flat);
-          const chosen = choosePlay(R, model, flat.turn, entry.eps, rng);
+          const chosen = choosePlay(R, model, flat.turn, entry.eps, rng, false);
           epsChecked += 1;
           if (key(chosen) !== key(step.choice)) {
             if (failures.length < 15) {

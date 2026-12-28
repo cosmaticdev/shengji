@@ -417,13 +417,35 @@ const AIControls = (props: IProps): JSX.Element => {
               </small>
             </p>
           )}
-          {npzInfo.warnings.searchDisabled && (
+          {npzInfo.model.meta.worlds > 0 &&
+            npzInfo.result.searchMsPerMove !== null && (
+              <p>
+                <small>
+                  Look-ahead search (worlds={npzInfo.model.meta.worlds} in the
+                  reference engine; the browser runs a lite budget of 6 worlds x
+                  top 5 candidates):{" "}
+                  <b>{npzInfo.result.searchMsPerMove.toFixed(0)} ms/move</b>
+                  {npzInfo.result.searchMaxMsPerMove !== null &&
+                    ` (worst ${npzInfo.result.searchMaxMsPerMove.toFixed(0)} ms)`}
+                  .
+                </small>
+              </p>
+            )}
+          {npzInfo.warnings.searchVerySlow && (
+            <p>
+              <small style={{ color: "red" }}>
+                Warning: this model's look-ahead search takes{" "}
+                {npzInfo.result.searchMsPerMove?.toFixed(0)} ms/move on this
+                machine. Moves will feel slow; slower machines will be worse.
+              </small>
+            </p>
+          )}
+          {npzInfo.warnings.searchSlow && !npzInfo.warnings.searchVerySlow && (
             <p>
               <small style={{ color: "#b45309" }}>
-                Note: this model uses look-ahead search in its reference engine
-                (worlds={npzInfo.model.meta.worlds}). The browser runs it
-                network-only, without search, so it will play weaker than in the
-                reference engine.
+                Caution: this model's look-ahead search takes{" "}
+                {npzInfo.result.searchMsPerMove?.toFixed(0)} ms/move on this
+                machine.
               </small>
             </p>
           )}

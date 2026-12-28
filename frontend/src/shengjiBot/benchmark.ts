@@ -13,7 +13,7 @@ import {
   applyPlayTrackers,
 } from "./round";
 import { Trump, NCARD, cardPoints, emptyFormat, formatFromPlay } from "./rules";
-import { scorePlays } from "./agent";
+import { scorePlays, choosePlay, Rng } from "./agent";
 
 export interface BenchmarkResult {
   /** Average wall time for one full play decision (candidate generation + scoring). */
@@ -24,6 +24,14 @@ export interface BenchmarkResult {
   candidatesPerMove: number;
   /** Number of decisions measured. */
   decisions: number;
+  /**
+   * Average wall time for one play decision WITH look-ahead search, for models
+   * with meta.worlds > 0 (null for network-only models). Measured on a subset
+   * of the situations to keep the upload check quick.
+   */
+  searchMsPerMove: number | null;
+  /** Worst single search decision time observed (null when not measured). */
+  searchMaxMsPerMove: number | null;
   /** Weight memory in bytes (float32 parameters). */
   memoryBytes: number;
   /** Total network parameters. */
@@ -70,7 +78,9 @@ function syntheticSituation(seed: number, tricksPlayed: number): RoundView {
     R.team[s] = s % 2 === 0 ? 1 : 0;
   }
   R.plays = [[], [], [], []];
-  // Deal: everyone gets 20 cards, kitty 8, rest "already played".
+  R.burier = 0; // the landlord buried the kitty, as in a real first trick
+  // Deal: everyone gets 25 cards, kitty 8 — the whole deck is accounted for,
+  // so sampled worlds never leave cards unplaceable.
   const deck: number[] = [];
   for (let c = 0; c < NCARD; c++) {
     deck.push(c, c);
@@ -81,7 +91,7 @@ function syntheticSituation(seed: number, tricksPlayed: number): RoundView {
   }
   let idx = 0;
   for (let s = 0; s < 4; s++) {
-    for (let k = 0; k < 20; k++) {
+    for (let k = 0; k < 25; k++) {
       R.hand[s][deck[idx++]] += 1;
       R.hn[s] += 1;
     }
@@ -160,6 +170,28 @@ export function benchmarkModel(model: ShengjiBotModel): BenchmarkResult {
     candidates += cands.length;
     decisions += 1;
   }
+  // Search latency for models that run look-ahead search, on two situations
+  // (a full search decision costs hundreds of ms, so keep the check quick).
+  let searchMs: number | null = null;
+  let searchMax: number | null = null;
+  if (padded.meta.worlds > 0) {
+    let searchTotal = 0;
+    let searchWorst = 0;
+    let searchDecisions = 0;
+    for (let i = 0; i < 2; i++) {
+      const R = situations[i];
+      const rng = new Rng(1234 + i);
+      choosePlay(R, padded, R.turn, 0, rng); // warm-up (JIT + first deal)
+      const t0 = performance.now();
+      choosePlay(R, padded, R.turn, 0, rng);
+      const dt = performance.now() - t0;
+      searchTotal += dt;
+      searchWorst = Math.max(searchWorst, dt);
+      searchDecisions += 1;
+    }
+    searchMs = searchTotal / searchDecisions;
+    searchMax = searchWorst;
+  }
   const parameterCount =
     padded.play.parameterCount() +
     padded.setup.parameterCount() +
@@ -169,6 +201,8 @@ export function benchmarkModel(model: ShengjiBotModel): BenchmarkResult {
     maxMsPerMove: max,
     candidatesPerMove: candidates / decisions,
     decisions,
+    searchMsPerMove: searchMs,
+    searchMaxMsPerMove: searchMax,
     memoryBytes: padded.memoryBytes,
     parameterCount,
   };
@@ -194,18 +228,23 @@ export interface BenchmarkWarnings {
   verySlow: boolean;
   memoryHeavy: boolean;
   memoryHuge: boolean;
-  searchDisabled: boolean;
+  /** Look-ahead search pushes a move past ~2 s on this machine. */
+  searchSlow: boolean;
+  /** Look-ahead search pushes a move past ~5 s on this machine. */
+  searchVerySlow: boolean;
 }
 
 export function benchmarkWarnings(
   result: BenchmarkResult,
   worlds: number,
 ): BenchmarkWarnings {
+  const searchMs = result.searchMsPerMove;
   return {
     slow: result.msPerMove > 250,
     verySlow: result.msPerMove > 1000,
     memoryHeavy: result.memoryBytes > 100 * 1024 * 1024,
     memoryHuge: result.memoryBytes > 500 * 1024 * 1024,
-    searchDisabled: worlds > 0,
+    searchSlow: worlds > 0 && searchMs !== null && searchMs > 2000,
+    searchVerySlow: worlds > 0 && searchMs !== null && searchMs > 5000,
   };
 }

@@ -11,9 +11,9 @@
  * rnd_unit draw for the gate, then rnd_below(n); eps = 0 is deterministic and
  * consumes no randomness at all.
  *
- * Models with meta.worlds > 0 use search in the reference engine; the browser
- * runs them network-only (the UI warns about this), which is the engine's
- * Model.agent(search=False): worlds=0, belief net unused, width/depth inert.
+ * Models with meta.worlds > 0 additionally run the lite look-ahead search of
+ * search.ts after the eps gate (the engine's choose_play order), sampling
+ * hidden cards with the belief net when the model has one.
  */
 
 import {
@@ -36,6 +36,7 @@ import {
 } from "./features";
 import { candidates } from "./moves";
 import { CHOICES } from "./house";
+import { searchLite } from "./search";
 
 // ------------------------------------------------------------- splitmix64 RNG
 
@@ -136,6 +137,12 @@ function pickIndex(q: number[], eps: number, rng: Rng | undefined): number {
 export interface ScoredPlays {
   cands: number[][];
   q: number[];
+  /**
+   * The play network's raw three heads per candidate (agent.pyx's `_play_heads`
+   * reads these at a search depth cutoff). Empty when a single candidate
+   * short-circuits scoring, as the engine does no net evaluation then.
+   */
+  heads: Float32Array[];
 }
 
 /**
@@ -152,13 +159,14 @@ export function scorePlays(
 ): ScoredPlays {
   const tier = model.meta.tier;
   const cands = candidates(R, seat, tier);
-  if (cands.length === 1) return { cands, q: [0] };
+  if (cands.length === 1) return { cands, q: [0], heads: [] };
   const C = createContext();
   const state = new Uint8Array(PLAY_STATE);
   encodeState(R, seat, tier, C, state);
   const base = model.play.beginAcc();
   model.play.inputBytes(base, state, 0);
   const q: number[] = [];
+  const heads: Float32Array[] = [];
   const action = new Uint8Array(PLAY_ACTION);
   for (const cand of cands) {
     action.fill(0);
@@ -166,16 +174,22 @@ export function scorePlays(
     const acc = base.slice();
     model.play.inputBytes(acc, action, PLAY_STATE);
     const out = model.play.finishAcc(acc);
+    heads.push(out);
     q.push(goalValue(model.meta.goal, out));
   }
-  return { cands, q };
+  return { cands, q, heads };
 }
 
 /**
- * Chooses a play for the seat to act (port of choose_play without search).
- * Returns the chosen candidate's cards. With eps > 0 a uniform random
- * candidate is picked with probability eps (consuming RNG draws); eps = 0 is
- * deterministic.
+ * Chooses a play for the seat to act (port of choose_play). Returns the chosen
+ * candidate's cards. With eps > 0 a uniform random candidate is picked with
+ * probability eps (consuming RNG draws); eps = 0 is deterministic.
+ *
+ * Models with meta.worlds > 0 run the lite look-ahead search (search.ts's
+ * searchLite) after the eps gate, as the engine's choose_play does; models
+ * with worlds = 0 keep the network prior alone. `search = false` is the
+ * engine's Model.agent(search=False) — the network-only agent with worlds
+ * forced to 0 — and exists so network-only ground truth stays reproducible.
  */
 export function choosePlay(
   R: RoundView,
@@ -183,9 +197,23 @@ export function choosePlay(
   seat: number,
   eps = 0,
   rng?: Rng,
+  search = true,
 ): number[] {
   const { cands, q } = scorePlays(R, model, seat);
   if (cands.length === 1) return cands[0];
+  if (search && model.meta.worlds > 0) {
+    const e = Math.fround(eps);
+    if (e > 0) {
+      if (rng === undefined) {
+        throw new Error("eps > 0 requires an RNG");
+      }
+      if (rng.rndUnit() < e) {
+        return cands[rng.rndBelow(cands.length)];
+      }
+    }
+    const searchRng = rng ?? new Rng(Math.floor(Math.random() * 2 ** 31));
+    return cands[searchLite(R, model, seat, searchRng, cands, q)];
+  }
   return cands[pickIndex(q, eps, rng)];
 }
 
