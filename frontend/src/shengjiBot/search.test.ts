@@ -15,7 +15,7 @@ import { modelFromNpz, ShengjiBotModel } from "./net";
 import { roundFromFlatState } from "./round";
 import { candidates } from "./moves";
 import { Rng, choosePlay, scorePlays, argmax } from "./agent";
-import { searchLite, SEARCH_LITE } from "./search";
+import { searchLite, searchBudget, SEARCH_LITE, SEARCH_DEEP } from "./search";
 import { loadEngine5 } from "./testutil";
 
 const sortCards = (cards: number[]): number[] =>
@@ -53,6 +53,13 @@ describe("lite look-ahead search", () => {
     expect(level6.belief).not.toBeNull();
   });
 
+  it("gives belief-net models the deeper budget", () => {
+    expect(searchBudget(level5)).toEqual(SEARCH_LITE);
+    expect(searchBudget(level6)).toEqual(SEARCH_DEEP);
+    expect(SEARCH_DEEP.worlds).toBeGreaterThan(SEARCH_LITE.worlds);
+    expect(SEARCH_DEEP.width).toBeGreaterThan(SEARCH_LITE.width);
+  });
+
   it(
     "chooses legal candidates, deterministically per seed, on real positions",
     () => {
@@ -86,7 +93,7 @@ describe("lite look-ahead search", () => {
           const top = new Set(
             Array.from({ length: cands.length }, (_, i) => i)
               .sort((a, b) => q[b] - q[a])
-              .slice(0, SEARCH_LITE.width),
+              .slice(0, searchBudget(model).width),
           );
           const chosen = searchLite(R, model, seat, new Rng(9), cands, q);
           expect(top.has(chosen)).toBe(true);

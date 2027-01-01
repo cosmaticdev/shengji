@@ -16,6 +16,7 @@ import {
 import { listModels, saveModel, StoredModelInfo } from "./modelStore";
 import { countNumericLeaves, customModelLabel, isObject } from "./modelLabel";
 import { BUILTIN_MODELS, builtinModelById } from "./shengjiBot/builtinModels";
+import { searchBudget } from "./shengjiBot/search";
 
 import type { JSX } from "react";
 
@@ -422,8 +423,9 @@ const AIControls = (props: IProps): JSX.Element => {
               <p>
                 <small>
                   Look-ahead search (worlds={npzInfo.model.meta.worlds} in the
-                  reference engine; the browser runs a lite budget of 6 worlds x
-                  top 5 candidates):{" "}
+                  reference engine; the browser runs a lite budget of{" "}
+                  {searchBudget(npzInfo.model).worlds} worlds x top{" "}
+                  {searchBudget(npzInfo.model).width} candidates):{" "}
                   <b>{npzInfo.result.searchMsPerMove.toFixed(0)} ms/move</b>
                   {npzInfo.result.searchMaxMsPerMove !== null &&
                     ` (worst ${npzInfo.result.searchMaxMsPerMove.toFixed(0)} ms)`}
